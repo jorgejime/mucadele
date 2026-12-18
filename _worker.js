@@ -15,7 +15,7 @@ function isAdminUser(user) {
 function isCashierUser(user) {
   if (!user) return false;
   if (typeof user === 'string') return user === 'cajero' || user === CASHIER_USER;
-  return user.role === 'cajero' || user.username === 'cajero';
+  return user.role === 'cajero' || user.role === 'vendedor' || user.username === 'cajero';
 }
 
 const STORE_CONFIG = {
@@ -4965,10 +4965,179 @@ function formatBogotaDateAndTime(offsetMinutes = 35) {
     hour12: false,
   });
   const parts = Object.fromEntries(formatter.formatToParts(now).map((p) => [p.type, p.value]));
+  const normalizedHour = parts.hour === '24' ? '00' : parts.hour;
   return {
     date: `${parts.year}-${parts.month}-${parts.day}`,
-    time: `${parts.hour}:${parts.minute}:${parts.second}`,
+    time: `${normalizedHour}:${parts.minute}:${parts.second}`,
   };
+}
+
+function getBogotaNowTimestamp() {
+  const { date, time } = formatBogotaDateAndTime(0);
+  return `${date} ${time}`;
+}
+
+let phase1SchemaReady = false;
+async function ensurePhase1Schema(env) {
+  if (phase1SchemaReady || !env || !env.DB) return;
+  try {
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        username TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('admin','vendedor')),
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        created_by TEXT,
+        last_login_at TEXT
+      )`
+    ).run();
+
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS store_settings (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        store_name TEXT NOT NULL DEFAULT 'Mucadele Licores',
+        store_address TEXT NOT NULL DEFAULT 'Calle 11 # 24-36, Comuna 3, Santa Marta',
+        store_phone TEXT NOT NULL DEFAULT '+573015153867',
+        nequi_number TEXT DEFAULT '301 515 3867',
+        daviplata_number TEXT DEFAULT '301 515 3867',
+        bank_account_info TEXT DEFAULT '',
+        dian_enabled INTEGER NOT NULL DEFAULT 0,
+        shipday_enabled INTEGER NOT NULL DEFAULT 1,
+        require_open_shift INTEGER NOT NULL DEFAULT 1,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )`
+    ).run();
+
+    await env.DB.prepare(
+      `INSERT OR IGNORE INTO store_settings (
+        id, store_name, store_address, store_phone, nequi_number, daviplata_number, bank_account_info, dian_enabled, shipday_enabled, require_open_shift
+      ) VALUES (1, 'Mucadele Licores', 'Calle 11 # 24-36, Comuna 3, Santa Marta', '+573015153867', '301 515 3867', '301 515 3867', '', 0, 1, 1)`
+    ).run();
+
+    try {
+      await env.DB.prepare('ALTER TABLE orders ADD COLUMN shift_id INTEGER').run();
+    } catch {}
+
+    phase1SchemaReady = true;
+  } catch (err) {
+    console.error('ensurePhase1Schema warning:', err);
+  }
+}
+
+async function getStoreSettings(env) {
+  const defaults = {
+    store_name: 'Mucadele Licores',
+    store_address: STORE_CONFIG.address,
+    store_phone: STORE_CONFIG.phoneNumber,
+    nequi_number: '301 515 3867',
+    daviplata_number: '301 515 3867',
+    bank_account_info: '',
+    dian_enabled: 0,
+    shipday_enabled: 1,
+    require_open_shift: 1,
+  };
+  if (!env || !env.DB) return defaults;
+  await ensurePhase1Schema(env);
+  try {
+    const row = await env.DB.prepare('SELECT * FROM store_settings WHERE id = 1').first();
+    if (!row) return defaults;
+    return {
+      ...defaults,
+      ...row,
+      dian_enabled: Number(row.dian_enabled ?? 0),
+      shipday_enabled: Number(row.shipday_enabled ?? 1),
+      require_open_shift: Number(row.require_open_shift ?? 1),
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+function bytesToBase64(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+function base64ToBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function hashPasswordPBKDF2(password, iterations = 100000) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', enc.encode(password), { name: 'PBKDF2' }, false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
+    key,
+    256
+  );
+  return `pbkdf2-sha256$${iterations}$${bytesToBase64(salt)}$${bytesToBase64(new Uint8Array(bits))}`;
+}
+
+async function verifyPasswordPBKDF2(password, storedHash) {
+  try {
+    const parts = String(storedHash || '').split('$');
+    if (parts.length !== 4 || parts[0] !== 'pbkdf2-sha256') return false;
+    const iterations = Number(parts[1]);
+    if (!iterations || iterations < 1000 || iterations > 1000000) return false;
+    const salt = base64ToBytes(parts[2]);
+    const expected = base64ToBytes(parts[3]);
+    const enc = new TextEncoder();
+    const key = await crypto.subtle.importKey('raw', enc.encode(password), { name: 'PBKDF2' }, false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits(
+      { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
+      key,
+      expected.length * 8
+    );
+    const derived = new Uint8Array(bits);
+    if (derived.length !== expected.length) return false;
+    let diff = 0;
+    for (let i = 0; i < derived.length; i++) diff |= derived[i] ^ expected[i];
+    return diff === 0;
+  } catch {
+    return false;
+  }
+}
+
+async function authenticateCredentials(username, password, env) {
+  if (!username || !password) return null;
+  const expectedAdminUser = (env && env.ADMIN_USER) || ADMIN_USER;
+  const expectedAdminPass = (env && env.ADMIN_PASS) || '';
+  const expectedCashierUser = (env && env.CASHIER_USER) || CASHIER_USER;
+  const expectedCashierPass = (env && env.CASHIER_PASS) || DEFAULT_CASHIER_PASS;
+
+  if (username === expectedAdminUser && expectedAdminPass && (await timingSafeEqualString(password, expectedAdminPass))) {
+    return { user: expectedAdminUser, role: 'admin' };
+  }
+  if (username === expectedCashierUser && (await timingSafeEqualString(password, expectedCashierPass))) {
+    return { user: expectedCashierUser, role: 'cajero' };
+  }
+
+  if (env && env.DB) {
+    await ensurePhase1Schema(env);
+    try {
+      const dbUser = await env.DB.prepare(
+        'SELECT id, username, password_hash, role, active FROM users WHERE LOWER(username) = LOWER(?) AND active = 1 LIMIT 1'
+      ).bind(username).first();
+      if (dbUser && (await verifyPasswordPBKDF2(password, dbUser.password_hash))) {
+        const nowStr = getBogotaNowTimestamp();
+        await env.DB.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').bind(nowStr, dbUser.id).run();
+        return {
+          user: dbUser.username,
+          role: dbUser.role === 'admin' ? 'admin' : 'cajero',
+        };
+      }
+    } catch (err) {
+      console.error('Error autenticando usuario D1:', err);
+    }
+  }
+  return null;
 }
 
 function normalizeColombianPhone(rawPhone) {
@@ -5019,21 +5188,9 @@ async function handleServerLogin(request, env) {
   }
 
   const safeRedirect = sanitizeRedirectPath(redirectTo, '/admin.html');
-  const expectedAdminUser = (env && env.ADMIN_USER) || ADMIN_USER;
-  const expectedAdminPass = (env && env.ADMIN_PASS) || '';
-  const expectedCashierUser = (env && env.CASHIER_USER) || CASHIER_USER;
-  const expectedCashierPass = (env && env.CASHIER_PASS) || DEFAULT_CASHIER_PASS;
-
-  let authUser = null;
-  let authRole = null;
-
-  if (username === expectedAdminUser && expectedAdminPass && (await timingSafeEqualString(password, expectedAdminPass))) {
-    authUser = expectedAdminUser;
-    authRole = 'admin';
-  } else if (username === expectedCashierUser && (await timingSafeEqualString(password, expectedCashierPass))) {
-    authUser = expectedCashierUser;
-    authRole = 'cajero';
-  }
+  const matched = await authenticateCredentials(username, password, env);
+  const authUser = matched ? matched.user : null;
+  const authRole = matched ? matched.role : null;
 
   if (authUser && authRole) {
     await resetLoginRateLimit(clientIp, env);
@@ -5115,21 +5272,9 @@ async function handleAuth(request, env) {
     const username = String(body.username || '').trim();
     const password = String(body.password || '').trim();
 
-    const expectedAdminUser = (env && env.ADMIN_USER) || ADMIN_USER;
-    const expectedAdminPass = (env && env.ADMIN_PASS) || '';
-    const expectedCashierUser = (env && env.CASHIER_USER) || CASHIER_USER;
-    const expectedCashierPass = (env && env.CASHIER_PASS) || DEFAULT_CASHIER_PASS;
-
-    let authUser = null;
-    let authRole = null;
-
-    if (username === expectedAdminUser && expectedAdminPass && (await timingSafeEqualString(password, expectedAdminPass))) {
-      authUser = expectedAdminUser;
-      authRole = 'admin';
-    } else if (username === expectedCashierUser && (await timingSafeEqualString(password, expectedCashierPass))) {
-      authUser = expectedCashierUser;
-      authRole = 'cajero';
-    }
+    const matched = await authenticateCredentials(username, password, env);
+    const authUser = matched ? matched.user : null;
+    const authRole = matched ? matched.role : null;
 
     if (authUser && authRole) {
       await resetLoginRateLimit(clientIp, env);
@@ -5857,50 +6002,65 @@ async function handleAdminCustomers(request, env) {
     const orders = ordersRes.results || [];
 
     const customersMap = new Map();
+    const docToKey = new Map();
+    const phoneToKey = new Map();
 
-    // 1. Integrar directorio de clientes fiscales registrados en D1
+    // 1. Integrar directorio de clientes fiscales registrados en D1 (sin duplicar por doc vs teléfono)
     const dbCustomersRes = await env.DB.prepare('SELECT * FROM customers').all();
     for (const cust of dbCustomersRes.results || []) {
       const cleanPhone = (cust.phone || '').replace(/\D/g, '');
+      const phone10 = cleanPhone.length >= 7 ? cleanPhone.slice(-10) : '';
       const doc = String(cust.doc_number || '').trim();
       const key = doc
         ? `doc:${doc.toLowerCase()}`
-        : cleanPhone.length >= 7
-        ? `phone:${cleanPhone.slice(-10)}`
+        : phone10
+        ? `phone:${phone10}`
         : `name:${(cust.name || '').toLowerCase()}`;
+
+      const legacyDebt = Math.max(0, Number(cust.current_debt || 0));
+      const creditLimit = Math.max(0, Number(cust.credit_limit || 0));
 
       if (!customersMap.has(key)) {
         customersMap.set(key, {
           id: key,
+          db_customer_id: cust.id,
           name: cust.name,
           phone: cust.phone || '',
-          cleanPhone: cleanPhone.slice(-10),
+          cleanPhone: phone10,
           doc: doc,
           address: cust.address || '',
+          credit_limit: creditLimit,
+          legacy_debt: legacyDebt,
           total_orders: 0,
           total_spent: 0,
-          total_debt: Number(cust.current_debt || 0),
-          pending_credits_count: Number(cust.current_debt || 0) > 0 ? 1 : 0,
+          total_debt: legacyDebt,
+          pending_credits_count: legacyDebt > 0 ? 1 : 0,
           first_order_date: cust.created_at,
           last_order_date: cust.created_at,
           orders: [],
         });
       }
+      if (doc) docToKey.set(doc.toLowerCase(), key);
+      if (phone10) phoneToKey.set(phone10, key);
     }
 
-    // 2. Enriquecer con órdenes e histórico de compras
+    // 2. Enriquecer con órdenes e histórico de compras resolviendo alias doc/teléfono
     for (const ord of orders) {
       const rawName = (ord.customer_name || 'Cliente Mostrador').trim();
       const rawPhone = (ord.customer_phone || '').trim();
       const rawDoc = (ord.customer_doc || '').trim();
       const cleanPhone = rawPhone.replace(/\D/g, '');
+      const phone10 = cleanPhone.length >= 7 ? cleanPhone.slice(-10) : '';
 
-      // Llave única priorizando teléfono (si tiene al menos 7 dígitos), o cédula, o nombre normalizado
       let clientKey = '';
-      if (cleanPhone.length >= 7) {
-        clientKey = `phone:${cleanPhone.slice(-10)}`;
+      if (rawDoc && docToKey.has(rawDoc.toLowerCase())) {
+        clientKey = docToKey.get(rawDoc.toLowerCase());
+      } else if (phone10 && phoneToKey.has(phone10)) {
+        clientKey = phoneToKey.get(phone10);
       } else if (rawDoc.length >= 4) {
         clientKey = `doc:${rawDoc.toLowerCase()}`;
+      } else if (phone10) {
+        clientKey = `phone:${phone10}`;
       } else {
         clientKey = `name:${rawName.toLowerCase()}`;
       }
@@ -5908,11 +6068,14 @@ async function handleAdminCustomers(request, env) {
       if (!customersMap.has(clientKey)) {
         customersMap.set(clientKey, {
           id: clientKey,
+          db_customer_id: null,
           name: rawName,
           phone: rawPhone,
-          cleanPhone: cleanPhone.slice(-10),
+          cleanPhone: phone10,
           doc: rawDoc,
-          address: (ord.delivery_address || '').trim(),
+          address: (ord.customer_address || ord.delivery_address || '').trim(),
+          credit_limit: 0,
+          legacy_debt: 0,
           total_orders: 0,
           total_spent: 0,
           total_debt: 0,
@@ -5922,6 +6085,8 @@ async function handleAdminCustomers(request, env) {
           orders: [],
         });
       }
+      if (rawDoc) docToKey.set(rawDoc.toLowerCase(), clientKey);
+      if (phone10) phoneToKey.set(phone10, clientKey);
 
       const client = customersMap.get(clientKey);
       client.total_orders += 1;
@@ -6002,6 +6167,46 @@ async function handleAdminCustomers(request, env) {
 }
 
 // --- POS Shift & Cash Control (/api/pos/shift/*) ---
+function computeShiftSalesTotals(orders) {
+  let cashSales = 0;
+  let cardSales = 0;
+  let transferSales = 0;
+  let creditSales = 0;
+  let combinedSales = 0;
+
+  for (const ord of orders || []) {
+    const amt = Number(ord.total) || 0;
+    const method = ord.payment_method;
+    if (method === 'efectivo') {
+      cashSales += amt;
+    } else if (method === 'tarjeta_credito' || method === 'tarjeta_debito') {
+      cardSales += amt;
+    } else if (method === 'transferencia') {
+      transferSales += amt;
+    } else if (method === 'credito') {
+      creditSales += amt;
+    } else if (method === 'combinado') {
+      combinedSales += amt;
+      try {
+        const details = typeof ord.payment_details === 'string' ? JSON.parse(ord.payment_details) : (ord.payment_details || {});
+        if (details && Array.isArray(details.split)) {
+          for (const part of details.split) {
+            const pMethod = String(part.method || '').toLowerCase();
+            const pAmt = Number(part.amount) || 0;
+            if (pMethod === 'efectivo') cashSales += pAmt;
+            else if (pMethod === 'transferencia') transferSales += pAmt;
+            else if (pMethod === 'tarjeta_credito' || pMethod === 'tarjeta_debito') cardSales += pAmt;
+          }
+        } else if (details && details.cash) {
+          cashSales += Number(details.cash) || 0;
+        }
+      } catch {}
+    }
+  }
+
+  return { cashSales, cardSales, transferSales, creditSales, combinedSales };
+}
+
 async function handlePosShift(request, env) {
   const user = await verifySession(request, env);
   if (!user) return jsonResponse({ ok: false, error: 'No autorizado.' }, 401);
@@ -6010,6 +6215,7 @@ async function handlePosShift(request, env) {
     return jsonResponse({ ok: false, error: 'Base de datos D1 no disponible.' }, 500);
   }
 
+  await ensurePhase1Schema(env);
   const url = new URL(request.url);
   const path = url.pathname;
 
@@ -6017,47 +6223,23 @@ async function handlePosShift(request, env) {
   if (request.method === 'GET' && path === '/api/pos/shift/current') {
     try {
       const openShift = await env.DB.prepare(
-        "SELECT * FROM cash_shifts WHERE status = 'open' ORDER BY opened_at DESC LIMIT 1"
+        "SELECT * FROM cash_shifts WHERE status = 'open' ORDER BY id DESC LIMIT 1"
       ).first();
 
       if (!openShift) {
         return jsonResponse({ ok: true, active: false, shift: null });
       }
 
-      // Calculate shift totals from orders and movements
+      // Calcular totales del turno por shift_id directo o timestamp homogéneo UTC-5
       const ordersRes = await env.DB.prepare(
-        "SELECT payment_method, payment_status, total, payment_details FROM orders WHERE created_at >= ?"
-      ).bind(openShift.opened_at).all();
+        'SELECT payment_method, payment_status, total, payment_details FROM orders WHERE shift_id = ? OR (shift_id IS NULL AND created_at >= ?)'
+      ).bind(openShift.id, openShift.opened_at).all();
       const orders = ordersRes.results || [];
 
-      let cashSales = 0;
-      let cardSales = 0;
-      let transferSales = 0;
-      let creditSales = 0;
-      let combinedSales = 0;
-
-      for (const ord of orders) {
-        const amt = Number(ord.total) || 0;
-        const method = ord.payment_method;
-        if (method === 'efectivo') {
-          cashSales += amt;
-        } else if (method === 'tarjeta_credito' || method === 'tarjeta_debito') {
-          cardSales += amt;
-        } else if (method === 'transferencia') {
-          transferSales += amt;
-        } else if (method === 'credito') {
-          creditSales += amt;
-        } else if (method === 'combinado') {
-          combinedSales += amt;
-          try {
-            const details = typeof ord.payment_details === 'string' ? JSON.parse(ord.payment_details) : ord.payment_details;
-            if (details && details.cash) cashSales += Number(details.cash) || 0;
-          } catch {}
-        }
-      }
+      const { cashSales, cardSales, transferSales, creditSales, combinedSales } = computeShiftSalesTotals(orders);
 
       const movementsRes = await env.DB.prepare(
-        "SELECT * FROM cash_movements WHERE shift_id = ? ORDER BY created_at DESC"
+        'SELECT * FROM cash_movements WHERE shift_id = ? ORDER BY id DESC'
       ).bind(openShift.id).all();
       const movements = movementsRes.results || [];
 
@@ -6108,20 +6290,25 @@ async function handlePosShift(request, env) {
       const body = await request.json().catch(() => ({}));
       const initialCash = Math.max(0, Number(body.initial_cash) || 0);
       const notes = (body.notes || '').trim();
-      const cashierName = user.role === 'admin' ? 'Superadmin' : 'Cajero de Turno';
+      const cashierName = user.username || (isAdminUser(user) ? 'Administrador' : 'Cajero');
+      const openedAt = getBogotaNowTimestamp();
 
       const res = await env.DB.prepare(
         `INSERT INTO cash_shifts (cashier_username, cashier_name, initial_cash, notes, status, opened_at)
-         VALUES (?, ?, ?, ?, 'open', CURRENT_TIMESTAMP)`
-      ).bind(user.username, cashierName, initialCash, notes).run();
+         VALUES (?, ?, ?, ?, 'open', ?)`
+      ).bind(user.username, cashierName, initialCash, notes, openedAt).run();
 
       const shiftId = res.meta.last_row_id;
       return jsonResponse({
         ok: true,
         shift_id: shiftId,
+        opened_at: openedAt,
         message: 'Turno de caja iniciado exitosamente.',
       });
     } catch (err) {
+      if (String(err.message || '').includes('UNIQUE')) {
+        return jsonResponse({ ok: false, error: 'Ya existe un turno abierto en este momento.' }, 400);
+      }
       return jsonResponse({ ok: false, error: 'Error abriendo turno: ' + err.message }, 500);
     }
   }
@@ -6144,10 +6331,11 @@ async function handlePosShift(request, env) {
         return jsonResponse({ ok: false, error: 'El turno especificado no está abierto.' }, 400);
       }
 
+      const nowStr = getBogotaNowTimestamp();
       await env.DB.prepare(
-        `INSERT INTO cash_movements (shift_id, movement_type, amount, concept, created_by)
-         VALUES (?, ?, ?, ?, ?)`
-      ).bind(shiftId, movementType, amount, concept, user.username).run();
+        `INSERT INTO cash_movements (shift_id, movement_type, amount, concept, created_at, created_by)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      ).bind(shiftId, movementType, amount, concept, nowStr, user.username).run();
 
       return jsonResponse({ ok: true, message: 'Movimiento registrado correctamente.' });
     } catch (err) {
@@ -6172,36 +6360,16 @@ async function handlePosShift(request, env) {
         return jsonResponse({ ok: false, error: 'El turno no existe o ya fue cerrado.' }, 400);
       }
 
-      // Re-calcular ventas del turno
+      const closedAt = getBogotaNowTimestamp();
       const ordersRes = await env.DB.prepare(
-        "SELECT payment_method, total, payment_details FROM orders WHERE created_at >= ?"
-      ).bind(shift.opened_at).all();
+        'SELECT payment_method, total, payment_details FROM orders WHERE shift_id = ? OR (shift_id IS NULL AND created_at >= ? AND created_at <= ?)'
+      ).bind(shiftId, shift.opened_at, closedAt).all();
       const orders = ordersRes.results || [];
 
-      let cashSales = 0;
-      let cardSales = 0;
-      let transferSales = 0;
-      let creditSales = 0;
-      let combinedSales = 0;
-
-      for (const ord of orders) {
-        const amt = Number(ord.total) || 0;
-        const method = ord.payment_method;
-        if (method === 'efectivo') cashSales += amt;
-        else if (method === 'tarjeta_credito' || method === 'tarjeta_debito') cardSales += amt;
-        else if (method === 'transferencia') transferSales += amt;
-        else if (method === 'credito') creditSales += amt;
-        else if (method === 'combinado') {
-          combinedSales += amt;
-          try {
-            const details = typeof ord.payment_details === 'string' ? JSON.parse(ord.payment_details) : ord.payment_details;
-            if (details && details.cash) cashSales += Number(details.cash) || 0;
-          } catch {}
-        }
-      }
+      const { cashSales, cardSales, transferSales, creditSales, combinedSales } = computeShiftSalesTotals(orders);
 
       const movementsRes = await env.DB.prepare(
-        "SELECT * FROM cash_movements WHERE shift_id = ?"
+        'SELECT * FROM cash_movements WHERE shift_id = ?'
       ).bind(shiftId).all();
       const movements = movementsRes.results || [];
 
@@ -6219,7 +6387,7 @@ async function handlePosShift(request, env) {
 
       await env.DB.prepare(
         `UPDATE cash_shifts
-         SET closed_at = CURRENT_TIMESTAMP,
+         SET closed_at = ?,
              status = 'closed',
              expected_cash = ?,
              actual_cash = ?,
@@ -6233,6 +6401,7 @@ async function handlePosShift(request, env) {
              notes = ?
          WHERE id = ?`
       ).bind(
+        closedAt,
         expectedCash,
         actualCash,
         difference,
@@ -6252,11 +6421,14 @@ async function handlePosShift(request, env) {
         summary: {
           shift_id: shiftId,
           opened_at: shift.opened_at,
+          closed_at: closedAt,
           initial_cash: initialCash,
           total_sales_cash: cashSales,
           total_sales_card: cardSales,
           total_sales_transfer: transferSales,
           total_sales_credit: creditSales,
+          total_sales_combined: combinedSales,
+          total_manual_income: totalManualIncome,
           total_expenses: totalExpenses,
           expected_cash: expectedCash,
           actual_cash: actualCash,
@@ -6273,7 +6445,7 @@ async function handlePosShift(request, env) {
   if (request.method === 'GET' && path === '/api/pos/shift/history') {
     try {
       const history = await env.DB.prepare(
-        "SELECT * FROM cash_shifts ORDER BY opened_at DESC LIMIT 20"
+        'SELECT * FROM cash_shifts ORDER BY id DESC LIMIT 20'
       ).all();
       return jsonResponse({ ok: true, shifts: history.results || [] });
     } catch (err) {
@@ -6384,6 +6556,70 @@ async function handleCustomers(request, env) {
   }
 
   return jsonResponse({ ok: false, error: 'Método no permitido.' }, 405);
+}
+
+async function handleSettleLegacyBalance(request, env) {
+  const user = await verifySession(request, env);
+  if (!user) return jsonResponse({ ok: false, error: 'No autorizado.' }, 401);
+  if (!env || !env.DB) return jsonResponse({ ok: false, error: 'Base de datos D1 no disponible.' }, 500);
+  if (request.method !== 'POST') return jsonResponse({ ok: false, error: 'Método no permitido.' }, 405);
+
+  await ensurePhase1Schema(env);
+  try {
+    const body = await request.json().catch(() => ({}));
+    const customerId = body.customer_id ? Number(body.customer_id) : null;
+    const docNumber = String(body.doc_number || '').trim();
+    const paidMethod = String(body.paid_method || 'efectivo').trim().toLowerCase();
+    const notes = String(body.notes || '').trim();
+
+    let cust = null;
+    if (customerId) {
+      cust = await env.DB.prepare('SELECT * FROM customers WHERE id = ? LIMIT 1').bind(customerId).first();
+    } else if (docNumber) {
+      cust = await env.DB.prepare('SELECT * FROM customers WHERE doc_number = ? LIMIT 1').bind(docNumber).first();
+    }
+    if (!cust) {
+      return jsonResponse({ ok: false, error: 'Cliente no encontrado en el directorio.' }, 404);
+    }
+
+    const currentDebt = Math.max(0, Number(cust.current_debt || 0));
+    if (currentDebt <= 0) {
+      return jsonResponse({ ok: true, settled_amount: 0, remaining_debt: 0, message: 'El cliente ya se encuentra al día en saldo anterior.' });
+    }
+
+    const requestedAmt = body.amount !== undefined && body.amount !== null ? Number(body.amount) : currentDebt;
+    const settleAmount = Math.min(currentDebt, Math.max(0, requestedAmt || currentDebt));
+    if (settleAmount <= 0) {
+      return jsonResponse({ ok: false, error: 'Monto de abono inválido.' }, 400);
+    }
+
+    const remainingDebt = Math.max(0, currentDebt - settleAmount);
+    await env.DB.prepare('UPDATE customers SET current_debt = ? WHERE id = ?').bind(remainingDebt, cust.id).run();
+
+    // Si el abono entra en efectivo y hay un turno de caja abierto, sumarlo automáticamente a la caja
+    if (paidMethod === 'efectivo') {
+      const openShift = await env.DB.prepare("SELECT id FROM cash_shifts WHERE status = 'open' ORDER BY id DESC LIMIT 1").first();
+      if (openShift && openShift.id) {
+        const nowStr = getBogotaNowTimestamp();
+        const concept = `Abono cartera cliente: ${cust.name} (${cust.doc_number})${notes ? ' · ' + notes : ''}`;
+        await env.DB.prepare(
+          `INSERT INTO cash_movements (shift_id, movement_type, amount, concept, created_at, created_by)
+           VALUES (?, 'ingreso_manual', ?, ?, ?, ?)`
+        ).bind(openShift.id, settleAmount, concept, nowStr, user.username).run();
+      }
+    }
+
+    return jsonResponse({
+      ok: true,
+      customer_id: cust.id,
+      settled_amount: settleAmount,
+      remaining_debt: remainingDebt,
+      paid_method: paidMethod,
+      message: remainingDebt === 0 ? 'Saldo de cartera liquidado completamente.' : 'Abono registrado exitosamente.',
+    });
+  } catch (err) {
+    return jsonResponse({ ok: false, error: 'Error liquidando saldo de cartera: ' + err.message }, 500);
+  }
 }
 
 // --- AI Invoice Processing (/api/admin/scan-invoice) ---
@@ -6748,16 +6984,25 @@ async function handleOrderGet(request, env) {
   const headers = getShipdayHeaders(env);
 
   if (list === 'active') {
-    // Listar todas las órdenes activas y el historial completo requiere sesión de superadmin
     const user = await verifySession(request, env);
     if (!user) return jsonResponse({ ok: false, error: 'No autorizado.' }, 401);
 
+    await ensurePhase1Schema(env);
     let shipdayOrders = [];
     try {
       const ordersResp = await fetch(`${SHIPDAY_API_URL}/orders`, { headers });
       if (ordersResp.ok) {
         const parsed = await ordersResp.json();
-        if (Array.isArray(parsed)) shipdayOrders = parsed.slice(0, 30);
+        if (Array.isArray(parsed)) {
+          // Excluir cualquier venta de mostrador o retiro en local histórica para que solo aparezcan domicilios reales
+          shipdayOrders = parsed
+            .filter((o) => {
+              const num = String(o.orderNumber || '');
+              const instr = String(o.deliveryInstruction || '');
+              return !num.startsWith('POS-') && !num.startsWith('RET-') && !instr.includes('SIN DOMICILIO');
+            })
+            .slice(0, 30);
+        }
       }
     } catch {}
 
@@ -6805,12 +7050,18 @@ async function handleOrderGet(request, env) {
             summaryByMethod.credito_pendiente += tot;
             summaryByMethod.credito += tot;
 
-            const custKey = `${(ord.customer_name || 'Sin Nombre').trim().toLowerCase()}::${(ord.customer_doc || ord.customer_phone || '').trim()}`;
+            const custKey = (ord.customer_doc || '').trim()
+              ? `doc:${ord.customer_doc.trim().toLowerCase()}`
+              : (ord.customer_phone || '').replace(/\D/g, '').length >= 7
+              ? `phone:${ord.customer_phone.replace(/\D/g, '').slice(-10)}`
+              : `name:${(ord.customer_name || 'Sin Nombre').trim().toLowerCase()}`;
             if (!creditsSummaryMap.has(custKey)) {
               creditsSummaryMap.set(custKey, {
+                customer_id: null,
                 customer_name: ord.customer_name || 'Cliente sin nombre',
                 customer_phone: ord.customer_phone || '',
                 customer_doc: ord.customer_doc || '',
+                legacy_debt: 0,
                 total_debt: 0,
                 orders: [],
               });
@@ -6841,6 +7092,41 @@ async function handleOrderGet(request, env) {
             } else {
               summaryByMethod.otros += tot;
             }
+          }
+        }
+
+        // Integrar también saldos iniciales / migrados de Alegra en customers.current_debt > 0
+        const legacyDebtorsRes = await env.DB.prepare('SELECT id, doc_number, name, phone, current_debt FROM customers WHERE current_debt > 0').all();
+        for (const c of legacyDebtorsRes.results || []) {
+          const legacyAmt = Math.max(0, Number(c.current_debt || 0));
+          if (legacyAmt <= 0) continue;
+          summaryByMethod.credito_pendiente += legacyAmt;
+          const doc = String(c.doc_number || '').trim();
+          const ph10 = String(c.phone || '').replace(/\D/g, '').slice(-10);
+          const keyByDoc = doc ? `doc:${doc.toLowerCase()}` : '';
+          const keyByPhone = ph10.length >= 7 ? `phone:${ph10}` : '';
+          const targetKey =
+            (keyByDoc && creditsSummaryMap.has(keyByDoc) ? keyByDoc : '') ||
+            (keyByPhone && creditsSummaryMap.has(keyByPhone) ? keyByPhone : '') ||
+            keyByDoc ||
+            keyByPhone ||
+            `name:${String(c.name || '').trim().toLowerCase()}`;
+
+          if (!creditsSummaryMap.has(targetKey)) {
+            creditsSummaryMap.set(targetKey, {
+              customer_id: c.id,
+              customer_name: c.name || 'Cliente Cartera',
+              customer_phone: c.phone || '',
+              customer_doc: doc,
+              legacy_debt: legacyAmt,
+              total_debt: legacyAmt,
+              orders: [],
+            });
+          } else {
+            const grp = creditsSummaryMap.get(targetKey);
+            grp.customer_id = c.id;
+            grp.legacy_debt = legacyAmt;
+            grp.total_debt += legacyAmt;
           }
         }
       } catch {}
@@ -6942,20 +7228,38 @@ async function handleOrderPatch(request, env) {
   }
 
   if (env && env.DB) {
+    await ensurePhase1Schema(env);
     try {
       const existing = await env.DB.prepare('SELECT * FROM orders WHERE order_number = ? LIMIT 1').bind(orderNumber).first();
       if (!existing) {
         return jsonResponse({ ok: false, error: 'Orden no encontrada en la base de datos.' }, 404);
       }
+      const wasPending = existing.payment_status === 'pending';
+      const nowBogota = getBogotaNowTimestamp();
       let details = {};
       try { details = JSON.parse(existing.payment_details || '{}'); } catch {}
-      details.settledAt = new Date().toISOString();
+      details.settledAt = nowBogota;
       details.settledMethod = paidMethod;
       if (notes) details.settledNotes = notes;
 
       await env.DB.prepare(
         'UPDATE orders SET payment_status = ?, payment_details = ? WHERE order_number = ?'
       ).bind(paymentStatus, JSON.stringify(details), orderNumber).run();
+
+      // Si se saldó en efectivo una factura que estaba pendiente, registrar el ingreso en el turno activo
+      if (wasPending && paymentStatus === 'paid' && String(paidMethod).toLowerCase() === 'efectivo') {
+        const openShift = await env.DB.prepare("SELECT id FROM cash_shifts WHERE status = 'open' ORDER BY id DESC LIMIT 1").first();
+        if (openShift && openShift.id) {
+          const ordAmount = Math.max(0, Number(existing.total || 0));
+          if (ordAmount > 0) {
+            const concept = `Cobro crédito #${orderNumber} (${existing.customer_name || 'Cliente'})${notes ? ' · ' + notes : ''}`;
+            await env.DB.prepare(
+              `INSERT INTO cash_movements (shift_id, movement_type, amount, concept, created_at, created_by)
+               VALUES (?, 'ingreso_manual', ?, ?, ?, ?)`
+            ).bind(openShift.id, ordAmount, concept, nowBogota, user.username).run();
+          }
+        }
+      }
 
       return jsonResponse({
         ok: true,
@@ -7002,7 +7306,20 @@ async function handleOrderPost(request, env) {
     skipShipday = false,
     discountAmount = 0,
     discountDetails = null,
+    fromPos = false,
   } = body || {};
+
+  await ensurePhase1Schema(env);
+  const storeSettings = await getStoreSettings(env);
+  const sessionUser = await verifySession(request, env);
+
+  // Regla de seguridad de producción: Descuentos autorizados únicamente por superadmin
+  if (Number(discountAmount) > 0 && !isAdminUser(sessionUser)) {
+    return jsonResponse(
+      { ok: false, error: 'Solo el administrador (superadmin) puede autorizar y aplicar descuentos.' },
+      403
+    );
+  }
 
   // Normalización técnica y estricta de métodos de pago
   let paymentMethod = (rawPaymentMethod || 'efectivo').toString().trim().toLowerCase();
@@ -7098,12 +7415,79 @@ async function handleOrderPost(request, env) {
 
   const prefix = orderType === 'pos_counter' ? 'POS' : orderType === 'pickup' ? 'RET' : 'MUC';
   const orderNumber = `${prefix}-${Date.now().toString().slice(-6)}`;
+  const bogotaNow = getBogotaNowTimestamp();
   const { date: expectedDeliveryDate, time: expectedDeliveryTime } = formatBogotaDateAndTime(
     isNoDelivery ? 5 : 35
   );
 
+  // Verificar turno activo y aplicar guardrail si la venta se origina en la interfaz humana del POS
+  let activeShiftId = null;
+  if (env && env.DB) {
+    try {
+      const openShift = await env.DB.prepare("SELECT id FROM cash_shifts WHERE status = 'open' ORDER BY id DESC LIMIT 1").first();
+      if (openShift && openShift.id) {
+        activeShiftId = Number(openShift.id);
+      } else if (fromPos && Number(storeSettings.require_open_shift) === 1) {
+        return jsonResponse(
+          {
+            ok: false,
+            code: 'SHIFT_REQUIRED',
+            error: 'Debe abrir un turno de caja con la base inicial antes de cobrar ventas en el POS.',
+          },
+          409
+        );
+      }
+    } catch {}
+  }
+
+  // Validar cupo de cartera y vincular cliente en ventas A CRÉDITO
+  if (paymentMethod === 'credito' && env && env.DB) {
+    const cleanDoc = String(customerDoc || '').trim();
+    const cleanPhone10 = String(resolvedPhone || '').replace(/\D/g, '').slice(-10);
+    let custRecord = null;
+    try {
+      if (cleanDoc) {
+        custRecord = await env.DB.prepare('SELECT * FROM customers WHERE doc_number = ? LIMIT 1').bind(cleanDoc).first();
+      }
+      if (!custRecord && cleanPhone10.length >= 7) {
+        custRecord = await env.DB.prepare('SELECT * FROM customers WHERE phone LIKE ? LIMIT 1').bind(`%${cleanPhone10}`).first();
+      }
+
+      if (custRecord) {
+        const creditLimit = Math.max(0, Number(custRecord.credit_limit || 0));
+        if (creditLimit > 0 && !isAdminUser(sessionUser)) {
+          const legacyDebt = Math.max(0, Number(custRecord.current_debt || 0));
+          const pendingRes = await env.DB.prepare(
+            "SELECT COALESCE(SUM(total), 0) as pending_sum FROM orders WHERE payment_method = 'credito' AND payment_status = 'pending' AND (customer_doc = ? OR customer_phone LIKE ?)"
+          ).bind(custRecord.doc_number, `%${cleanPhone10 || custRecord.phone}`).first();
+          const pendingOrdersDebt = Math.max(0, Number(pendingRes?.pending_sum || 0));
+          const projectedDebt = legacyDebt + pendingOrdersDebt + totalOrderCost;
+          if (projectedDebt > creditLimit) {
+            const available = Math.max(0, creditLimit - (legacyDebt + pendingOrdersDebt));
+            return jsonResponse(
+              {
+                ok: false,
+                error: `El cliente ${custRecord.name} supera su cupo de crédito (${creditLimit.toLocaleString('es-CO')}). Cupo disponible: $${available.toLocaleString('es-CO')}.`,
+              },
+              400
+            );
+          }
+        }
+      } else if (cleanDoc || cleanPhone10.length >= 7) {
+        const docToSave = cleanDoc || cleanPhone10;
+        await env.DB.prepare(
+          `INSERT OR IGNORE INTO customers (doc_type, doc_number, name, phone, address, current_debt)
+           VALUES ('CC', ?, ?, ?, ?, 0)`
+        ).bind(docToSave, resolvedName, resolvedPhone, isNoDelivery ? '' : resolvedAddress).run();
+      }
+    } catch (err) {
+      console.error('Error validando cartera cliente:', err);
+    }
+  }
+
+  const storeAddr = storeSettings.store_address || STORE_CONFIG.address;
   const fullAddress = isNoDelivery
-    ? `MOSTRADOR LOCAL · ${STORE_CONFIG.address}`
+    ? `MOSTRADOR LOCAL · ${storeAddr}`
     : neighborhood
     ? `${resolvedAddress}, Barrio ${neighborhood.trim()}, Santa Marta, Magdalena, Colombia`
     : `${resolvedAddress}, Santa Marta, Magdalena, Colombia`;
@@ -7169,14 +7553,28 @@ async function handleOrderPost(request, env) {
     }
   }
 
-  if (skipShipday) {
+  // Aislamiento total: NUNCA enviar a Shipday ventas de mostrador (pos_counter) ni retiros en tienda (pickup)
+  const shouldSendToShipday =
+    !skipShipday &&
+    !isNoDelivery &&
+    Number(storeSettings.shipday_enabled) === 1 &&
+    Boolean(env && env.SHIPDAY_API_KEY);
+
+  if (!shouldSendToShipday) {
     await deductStockAndTriggerReorder();
+    const localState =
+      orderType === 'pos_counter'
+        ? 'COMPLETED_AT_COUNTER'
+        : orderType === 'pickup'
+        ? 'READY_TO_PICKUP'
+        : 'PENDING_DISPATCH';
+    const deliveredAt = orderType === 'pos_counter' ? bogotaNow : null;
 
     if (env && env.DB) {
       try {
         await env.DB.prepare(
-          `INSERT INTO orders (order_number, shipday_order_id, order_type, customer_name, customer_phone, customer_address, payment_method, subtotal, delivery_fee, total, carrier_id, carrier_name, tracking_link, items_json, created_at, payment_status, payment_details, customer_doc)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO orders (order_number, shipday_order_id, order_type, customer_name, customer_phone, customer_address, payment_method, subtotal, delivery_fee, total, carrier_id, carrier_name, tracking_link, items_json, created_at, payment_status, payment_details, customer_doc, order_state, delivered_at, shift_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
           .bind(
             orderNumber,
@@ -7187,20 +7585,23 @@ async function handleOrderPost(request, env) {
             fullAddress,
             paymentMethod,
             itemsSubtotal,
-            0,
+            effectiveDeliveryFee,
             totalOrderCost,
             null,
             null,
             null,
             JSON.stringify(orderItems),
-            `${expectedDeliveryDate} ${expectedDeliveryTime}`,
+            bogotaNow,
             paymentStatus,
             JSON.stringify(enrichedPaymentDetails),
-            String(customerDoc || '').trim()
+            String(customerDoc || '').trim(),
+            localState,
+            deliveredAt,
+            activeShiftId
           )
           .run();
       } catch (err) {
-        console.error('Error guardando orden en D1 (skipShipday):', err);
+        console.error('Error guardando orden local en D1:', err);
       }
     }
 
@@ -7212,10 +7613,11 @@ async function handleOrderPost(request, env) {
       assigned: false,
       assignedCarrierId: null,
       assignedCarrierName: null,
-      orderState: 'COMPLETED_AT_COUNTER',
+      orderState: localState,
       trackingLink: null,
       totalOrderCost,
-      deliveryFee: 0,
+      deliveryFee: effectiveDeliveryFee,
+      createdAt: bogotaNow,
       expectedDeliveryDate,
       expectedDeliveryTime,
       customerAddress: fullAddress,
@@ -7223,6 +7625,7 @@ async function handleOrderPost(request, env) {
       paymentStatus,
       paymentDetails,
       customerDoc,
+      shiftId: activeShiftId,
       items: orderItems,
     });
   }
@@ -7279,14 +7682,58 @@ async function handleOrderPost(request, env) {
 
     const insertData = await insertResp.json().catch(() => ({}));
     if (!insertResp.ok || insertData.success === false) {
-      return jsonResponse(
-        {
-          ok: false,
-          error: insertData.response || 'No fue posible registrar la orden en Shipday.',
-          details: insertData,
-        },
-        502
-      );
+      // Resiliencia operativa: si Shipday falla o agota cuota en un domicilio, NO perder la venta
+      await deductStockAndTriggerReorder();
+      if (env && env.DB) {
+        await env.DB.prepare(
+          `INSERT INTO orders (order_number, shipday_order_id, order_type, customer_name, customer_phone, customer_address, payment_method, subtotal, delivery_fee, total, carrier_id, carrier_name, tracking_link, items_json, created_at, payment_status, payment_details, customer_doc, order_state, shift_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_DISPATCH', ?)`
+        ).bind(
+          orderNumber,
+          null,
+          orderType,
+          resolvedName,
+          resolvedPhone,
+          fullAddress,
+          paymentMethod,
+          itemsSubtotal,
+          effectiveDeliveryFee,
+          totalOrderCost,
+          null,
+          null,
+          null,
+          JSON.stringify(orderItems),
+          bogotaNow,
+          paymentStatus,
+          JSON.stringify(enrichedPaymentDetails),
+          String(customerDoc || '').trim(),
+          activeShiftId
+        ).run();
+      }
+      return jsonResponse({
+        ok: true,
+        orderId: null,
+        orderNumber,
+        orderType,
+        assigned: false,
+        assignedCarrierId: null,
+        assignedCarrierName: null,
+        orderState: 'PENDING_DISPATCH',
+        trackingLink: null,
+        totalOrderCost,
+        deliveryFee: effectiveDeliveryFee,
+        createdAt: bogotaNow,
+        expectedDeliveryDate,
+        expectedDeliveryTime,
+        customerAddress: fullAddress,
+        paymentMethod,
+        paymentStatus,
+        paymentDetails,
+        customerDoc,
+        shiftId: activeShiftId,
+        shipdayWarning: insertData.response || 'Pedido guardado en el sistema local; despacho GPS pendiente por conexión Shipday.',
+        items: orderItems,
+      });
     }
 
     // Orden confirmada en Shipday: descontar stock atómicamente en D1
@@ -7337,8 +7784,8 @@ async function handleOrderPost(request, env) {
     if (env && env.DB) {
       try {
         await env.DB.prepare(
-          `INSERT INTO orders (order_number, shipday_order_id, order_type, customer_name, customer_phone, customer_address, payment_method, subtotal, delivery_fee, total, carrier_id, carrier_name, tracking_link, items_json, created_at, payment_status, payment_details, customer_doc)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO orders (order_number, shipday_order_id, order_type, customer_name, customer_phone, customer_address, payment_method, subtotal, delivery_fee, total, carrier_id, carrier_name, tracking_link, items_json, created_at, payment_status, payment_details, customer_doc, order_state, shift_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
           .bind(
             orderNumber,
@@ -7355,10 +7802,12 @@ async function handleOrderPost(request, env) {
             assignedDriverName,
             trackingLink,
             JSON.stringify(orderItems),
-            `${expectedDeliveryDate} ${expectedDeliveryTime}`,
+            bogotaNow,
             paymentStatus,
             JSON.stringify(enrichedPaymentDetails),
-            String(customerDoc || '').trim()
+            String(customerDoc || '').trim(),
+            orderState,
+            activeShiftId
           )
           .run();
       } catch (err) {
@@ -8280,6 +8729,356 @@ function isProtectedPath(rawPath) {
   return false;
 }
 
+// --- Gestión de Usuarios Operativos y Cajeros (/api/admin/users) ---
+async function handleAdminUsers(request, env) {
+  const user = await verifySession(request, env);
+  if (!user || !isAdminUser(user)) {
+    return jsonResponse({ ok: false, error: 'Requiere permisos de Superadmin.' }, 403);
+  }
+  if (!env || !env.DB) return jsonResponse({ ok: false, error: 'Base de datos no disponible.' }, 500);
+  await ensurePhase1Schema(env);
+
+  if (request.method === 'GET') {
+    const res = await env.DB.prepare(
+      'SELECT id, username, role, active, created_at, created_by, last_login_at FROM users ORDER BY created_at DESC'
+    ).all();
+    return jsonResponse({ ok: true, users: res.results || [] });
+  }
+
+  if (request.method === 'POST') {
+    const body = await request.json().catch(() => ({}));
+    const username = String(body.username || '').trim();
+    const password = String(body.password || '').trim();
+    const role = body.role === 'admin' ? 'admin' : 'vendedor';
+
+    if (username.length < 3 || password.length < 8) {
+      return jsonResponse({ ok: false, error: 'Usuario y clave de mínimo 8 caracteres.' }, 400);
+    }
+
+    const exists = await env.DB.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?) LIMIT 1').bind(username).first();
+    if (exists) {
+      return jsonResponse({ ok: false, error: 'Ese nombre de usuario ya está registrado.' }, 400);
+    }
+
+    const id = crypto.randomUUID();
+    const passwordHash = await hashPasswordPBKDF2(password);
+    const createdAt = getBogotaNowTimestamp();
+    await env.DB.prepare(
+      `INSERT INTO users (id, username, password_hash, role, active, created_at, created_by)
+       VALUES (?, ?, ?, ?, 1, ?, ?)`
+    ).bind(id, username, passwordHash, role, createdAt, user.username || 'superadmin').run();
+
+    return jsonResponse({
+      ok: true,
+      user: { id, username, role, active: 1, created_at: createdAt, created_by: user.username },
+      message: 'Usuario creado exitosamente.',
+    });
+  }
+
+  if (request.method === 'PATCH') {
+    const body = await request.json().catch(() => ({}));
+    const id = String(body.id || '').trim();
+    if (!id) return jsonResponse({ ok: false, error: 'Falta id.' }, 400);
+
+    const target = await env.DB.prepare('SELECT * FROM users WHERE id = ? LIMIT 1').bind(id).first();
+    if (!target) return jsonResponse({ ok: false, error: 'Usuario no encontrado.' }, 404);
+
+    if (body.password !== undefined && String(body.password).trim() !== '') {
+      const newPass = String(body.password).trim();
+      if (newPass.length < 8) {
+        return jsonResponse({ ok: false, error: 'La nueva contraseña debe tener mínimo 8 caracteres.' }, 400);
+      }
+      const newHash = await hashPasswordPBKDF2(newPass);
+      await env.DB.prepare('UPDATE users SET password_hash = ? WHERE id = ?').bind(newHash, id).run();
+    }
+
+    if (body.active !== undefined) {
+      const activeVal = Number(body.active) ? 1 : 0;
+      await env.DB.prepare('UPDATE users SET active = ? WHERE id = ?').bind(activeVal, id).run();
+    }
+
+    if (body.role === 'admin' || body.role === 'vendedor') {
+      await env.DB.prepare('UPDATE users SET role = ? WHERE id = ?').bind(body.role, id).run();
+    }
+
+    return jsonResponse({ ok: true, message: 'Usuario actualizado correctamente.' });
+  }
+
+  return jsonResponse({ ok: false, error: 'Method Not Allowed' }, 405);
+}
+
+// --- Configuración del Establecimiento y Modo DIAN 2027 (/api/settings y /api/admin/settings) ---
+async function handleStoreSettings(request, env, requireAdmin = false) {
+  if (request.method === 'GET') {
+    const settings = await getStoreSettings(env);
+    return jsonResponse({ ok: true, settings });
+  }
+
+  if (request.method === 'POST' && requireAdmin) {
+    const user = await verifySession(request, env);
+    if (!user || !isAdminUser(user)) {
+      return jsonResponse({ ok: false, error: 'Requiere rol Administrador.' }, 403);
+    }
+    if (!env || !env.DB) return jsonResponse({ ok: false, error: 'Base de datos no disponible.' }, 500);
+    await ensurePhase1Schema(env);
+
+    const body = await request.json().catch(() => ({}));
+    const current = await getStoreSettings(env);
+    const storeName = body.store_name !== undefined ? String(body.store_name).trim() || current.store_name : current.store_name;
+    const storeAddress = body.store_address !== undefined ? String(body.store_address).trim() || current.store_address : current.store_address;
+    const storePhone = body.store_phone !== undefined ? String(body.store_phone).trim() || current.store_phone : current.store_phone;
+    const nequiNumber = body.nequi_number !== undefined ? String(body.nequi_number).trim() : current.nequi_number;
+    const daviplataNumber = body.daviplata_number !== undefined ? String(body.daviplata_number).trim() : current.daviplata_number;
+    const bankAccountInfo = body.bank_account_info !== undefined ? String(body.bank_account_info).trim() : current.bank_account_info;
+    const dianEnabled = body.dian_enabled !== undefined ? (Number(body.dian_enabled) ? 1 : 0) : current.dian_enabled;
+    const shipdayEnabled = body.shipday_enabled !== undefined ? (Number(body.shipday_enabled) ? 1 : 0) : current.shipday_enabled;
+    const requireOpenShift = body.require_open_shift !== undefined ? (Number(body.require_open_shift) ? 1 : 0) : current.require_open_shift;
+    const updatedAt = getBogotaNowTimestamp();
+
+    await env.DB.prepare(
+      `UPDATE store_settings
+       SET store_name = ?, store_address = ?, store_phone = ?, nequi_number = ?, daviplata_number = ?,
+           bank_account_info = ?, dian_enabled = ?, shipday_enabled = ?, require_open_shift = ?, updated_at = ?
+       WHERE id = 1`
+    ).bind(
+      storeName,
+      storeAddress,
+      storePhone,
+      nequiNumber,
+      daviplataNumber,
+      bankAccountInfo,
+      dianEnabled,
+      shipdayEnabled,
+      requireOpenShift,
+      updatedAt
+    ).run();
+
+    const updated = await getStoreSettings(env);
+    return jsonResponse({ ok: true, settings: updated, message: 'Configuración guardada correctamente.' });
+  }
+
+  return jsonResponse({ ok: false, error: 'Method Not Allowed' }, 405);
+}
+
+// --- Sincronizador de Corte Final desde Alegra POS (/api/admin/alegra/sync) ---
+function classifyAlegraCategory(name, type) {
+  const n = (name || '').toUpperCase();
+  if (type === 'kit' || n.includes('COMBO') || n.includes('PACK X') || n.includes('PROMO')) return 'combos';
+  if (/WHISKY|PARR|BUCHANAN|JOHNNIE|BLACK|CHIVAS|JACK DANIEL|BALLANTINE|GRANT|SINGLETON/.test(n)) return 'whisky';
+  if (/AGUARDIENTE|ANTIOQUE|GUARO|RON |MEDELLIN|CALDAS|ZACAPA|HAVANA|BACARDI|SANTAFE/.test(n)) return 'aguardiente-ron';
+  if (/CERVEZA|CORONA|CORONITA|HEINEKEN|AGUILA|COSTEÑA|COSTEÑITA|POKER|CLUB COLOMBIA|BUDWEISER|MILLER|STELLA|ANDINA|SMIRNOFF ICE|MIKE|NATIVA/.test(n)) return 'cervezas';
+  return 'otros';
+}
+
+function extractAlegraPresentation(name) {
+  const n = (name || '').toUpperCase();
+  if (n.includes('750')) return '750 ml';
+  if (n.includes('375') || n.includes('MEDIA')) return '375 ml · Media';
+  if (n.includes('LITRO') || n.includes('1000') || n.includes('1L')) return '1000 ml · Litro';
+  if (n.includes('330')) return '330 ml';
+  if (n.includes('269')) return '269 ml';
+  if (n.includes('250')) return '250 ml';
+  if (n.includes('SIX') || n.includes('PACK X 6')) return 'Six Pack';
+  if (n.includes('LATA')) return 'Lata';
+  if (n.includes('BOTELLA')) return 'Botella';
+  return 'Unidad';
+}
+
+function buildAlegraSlug(name, alegraId) {
+  const base = String(name || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+  return `${base || 'prod'}-${alegraId}`;
+}
+
+async function fetchAlegraPaginated(endpoint, authHeader) {
+  const all = [];
+  let start = 0;
+  const limit = 30;
+  for (let page = 0; page < 40; page++) {
+    const resp = await fetch(`https://api.alegra.com/api/v1/${endpoint}?start=${start}&limit=${limit}`, {
+      headers: { Authorization: authHeader, Accept: 'application/json' },
+    });
+    if (!resp.ok) {
+      const errTxt = await resp.text().catch(() => '');
+      throw new Error(`Alegra API (${resp.status}): ${errTxt.slice(0, 140) || 'Credenciales o token inválidos'}`);
+    }
+    const batch = await resp.json();
+    if (!Array.isArray(batch) || batch.length === 0) break;
+    all.push(...batch);
+    if (batch.length < limit) break;
+    start += limit;
+  }
+  return all;
+}
+
+async function handleAdminAlegraSync(request, env) {
+  const user = await verifySession(request, env);
+  if (!user || !isAdminUser(user)) {
+    return jsonResponse({ ok: false, error: 'Requiere permisos de Administrador.' }, 403);
+  }
+  if (request.method !== 'POST') {
+    return jsonResponse({ ok: false, error: 'Method Not Allowed' }, 405);
+  }
+  if (!env || !env.DB) {
+    return jsonResponse({ ok: false, error: 'Base de datos D1 no disponible.' }, 500);
+  }
+
+  await ensurePhase1Schema(env);
+  const body = await request.json().catch(() => ({}));
+  const email = String(body.alegra_email || '').trim();
+  const token = String(body.alegra_token || '').trim();
+  const syncProducts = body.sync_products !== false;
+  const syncCustomers = body.sync_customers !== false;
+  const syncSuppliers = body.sync_suppliers !== false;
+
+  if (!email || !token) {
+    return jsonResponse({ ok: false, error: 'Ingrese el correo y el Token API de Alegra.' }, 400);
+  }
+
+  const authHeader = 'Basic ' + btoa(`${email}:${token}`);
+  const summary = {
+    products_synced: 0,
+    products_in_stock: 0,
+    customers_synced: 0,
+    customers_with_debt: 0,
+    suppliers_synced: 0,
+    synced_at: getBogotaNowTimestamp(),
+  };
+
+  try {
+    if (syncCustomers || syncSuppliers) {
+      const contacts = await fetchAlegraPaginated('contacts', authHeader);
+
+      if (syncSuppliers) {
+        const existingSuppRes = await env.DB.prepare('SELECT name FROM suppliers').all();
+        const existingNames = new Set((existingSuppRes.results || []).map((s) => String(s.name || '').trim().toLowerCase()));
+        const rawSuppliers = contacts.filter((c) => Array.isArray(c.type) && c.type.includes('provider') && c.name && c.name.trim().length > 1);
+
+        const stmts = [];
+        for (const s of rawSuppliers) {
+          const cleanName = s.name.trim();
+          const key = cleanName.toLowerCase();
+          if (existingNames.has(key)) continue;
+          existingNames.add(key);
+          const contactName =
+            (s.nameObject?.firstName ? `${s.nameObject.firstName} ${s.nameObject.lastName || ''}`.trim() : '') ||
+            'Asesor Comercial';
+          const phone = s.phonePrimary || s.mobile || '+573015153867';
+          stmts.push(
+            env.DB.prepare(
+              'INSERT INTO suppliers (name, contact_name, phone, email, delivery_days) VALUES (?, ?, ?, ?, ?)'
+            ).bind(cleanName, contactName, phone, s.email || '', 'Lunes a Sábado')
+          );
+          summary.suppliers_synced++;
+        }
+        for (let i = 0; i < stmts.length; i += 40) {
+          await env.DB.batch(stmts.slice(i, i + 40));
+        }
+      }
+
+      if (syncCustomers) {
+        const rawClients = contacts.filter(
+          (c) => Array.isArray(c.type) && c.type.includes('client') && c.name && c.identification && String(c.identification).trim().length >= 3
+        );
+        const stmts = [];
+        const seenDocs = new Set();
+        for (const cl of rawClients) {
+          const doc = String(cl.identification).trim().replace(/\D/g, '') || String(cl.identification).trim();
+          if (!doc || seenDocs.has(doc)) continue;
+          seenDocs.add(doc);
+          const debt = Math.max(0, Number(cl.balance || 0));
+          if (debt > 0) summary.customers_with_debt++;
+          stmts.push(
+            env.DB.prepare(
+              `INSERT INTO customers (doc_type, doc_number, dv, name, commercial_name, email, phone, address, city_code, tax_regime, fiscal_responsibility, current_debt)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, '47001', '49', 'R-99-PN', ?)
+               ON CONFLICT(doc_number) DO UPDATE SET
+                 name = excluded.name,
+                 phone = CASE WHEN excluded.phone != '3000000000' THEN excluded.phone ELSE customers.phone END,
+                 email = CASE WHEN excluded.email != '' THEN excluded.email ELSE customers.email END,
+                 address = CASE WHEN excluded.address != '' THEN excluded.address ELSE customers.address END,
+                 current_debt = excluded.current_debt`
+            ).bind(
+              cl.identificationObject?.type || 'CC',
+              doc,
+              cl.identificationObject?.dv || '',
+              cl.name.trim(),
+              cl.commercialName || '',
+              cl.email || '',
+              cl.phonePrimary || cl.mobile || '3000000000',
+              cl.address?.address || '',
+              debt
+            )
+          );
+          summary.customers_synced++;
+        }
+        for (let i = 0; i < stmts.length; i += 40) {
+          await env.DB.batch(stmts.slice(i, i + 40));
+        }
+      }
+    }
+
+    if (syncProducts) {
+      const items = await fetchAlegraPaginated('items', authHeader);
+      const activeItems = items.filter(
+        (i) => i.status === 'active' && i.name && i.name.trim().length > 1 && !/^test$|^a$|^aa$/i.test(i.name.trim())
+      );
+
+      // Preservar fotografías ya curadas en D1 cuando Alegra no provea imagen propia
+      const curProdsRes = await env.DB.prepare('SELECT id, imageUrl, supplier_id FROM products').all();
+      const existingProds = new Map((curProdsRes.results || []).map((p) => [p.id, p]));
+      const fallbackImg = 'https://olimpica.vteximg.com.br/arquivos/ids/2492092/5000281003160_cd5cdf6c25ec4403ad9ca386feedb1cd.webp';
+      const nowStr = getBogotaNowTimestamp();
+
+      const stmts = [];
+      for (const item of activeItems) {
+        const slug = buildAlegraSlug(item.name, item.id);
+        const prev = existingProds.get(slug);
+        const category = classifyAlegraCategory(item.name, item.type);
+        const presentation = extractAlegraPresentation(item.name);
+        const mainPriceObj = item.price?.find((p) => p.main) || item.price?.[0] || {};
+        const price = Math.max(500, Number(mainPriceObj.price || 5000));
+        const stock = Math.max(0, Math.round(Number(item.inventory?.availableQuantity || 0)));
+        const minStock = Math.max(0, Math.round(Number(item.inventory?.minQuantity || 6)));
+        const imageUrl = prev?.imageUrl || item.images?.[0]?.url || fallbackImg;
+        const sortOrder = stock > 0 ? 10 : 80;
+        if (stock > 0) summary.products_in_stock++;
+
+        stmts.push(
+          env.DB.prepare(
+            `INSERT INTO products (id, name, presentation, category, imageUrl, price, stock, min_stock, reorder_qty, supplier_id, active, sort_order, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 12, ?, 1, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+               name = excluded.name,
+               price = excluded.price,
+               stock = excluded.stock,
+               min_stock = excluded.min_stock,
+               active = 1,
+               sort_order = excluded.sort_order,
+               updated_at = excluded.updated_at`
+          ).bind(slug, item.name.trim(), presentation, category, imageUrl, price, stock, minStock, prev?.supplier_id || null, sortOrder, nowStr)
+        );
+        summary.products_synced++;
+      }
+      for (let i = 0; i < stmts.length; i += 40) {
+        await env.DB.batch(stmts.slice(i, i + 40));
+      }
+    }
+
+    return jsonResponse({
+      ok: true,
+      summary,
+      message: `Corte sincronizado con éxito: ${summary.products_synced} productos (${summary.products_in_stock} con stock), ${summary.customers_synced} clientes y ${summary.suppliers_synced} proveedores nuevos.`,
+    });
+  } catch (err) {
+    return jsonResponse({ ok: false, error: err.message || 'Error sincronizando con Alegra.' }, 500);
+  }
+}
+
 export default {
   async fetch(request, env) {
     try {
@@ -8350,6 +9149,26 @@ export default {
 
     if (path === '/api/customers') {
       return handleCustomers(request, env);
+    }
+
+    if (path === '/api/customers/settle-balance') {
+      return handleSettleLegacyBalance(request, env);
+    }
+
+    if (path === '/api/admin/users') {
+      return handleAdminUsers(request, env);
+    }
+
+    if (path === '/api/settings') {
+      return handleStoreSettings(request, env, false);
+    }
+
+    if (path === '/api/admin/settings') {
+      return handleStoreSettings(request, env, true);
+    }
+
+    if (path === '/api/admin/alegra/sync') {
+      return handleAdminAlegraSync(request, env);
     }
 
     if (path === '/api/shipping/estimate') {

@@ -5,6 +5,32 @@
 let allCustomers = [];
 let activeFilter = 'all';
 let searchQuery = '';
+let storeSettings = {};
+
+async function loadStoreSettings() {
+  try {
+    const res = await fetch('/api/settings');
+    if (res.ok) {
+      const data = await res.json();
+      if (data.ok && data.settings) storeSettings = data.settings;
+    }
+  } catch {}
+}
+
+function getPaymentChannelsLines() {
+  const lines = [];
+  const nequi = (storeSettings.nequi_number || '301 515 3867').trim();
+  const davi = (storeSettings.daviplata_number || '').trim();
+  if (nequi && davi && nequi === davi) {
+    lines.push(`• Nequi / Daviplata: ${nequi}`);
+  } else {
+    if (nequi) lines.push(`• Nequi: ${nequi}`);
+    if (davi) lines.push(`• Daviplata: ${davi}`);
+  }
+  const bank = (storeSettings.bank_account_info || '').trim();
+  if (bank) lines.push(`• Cuenta Bancaria: ${bank}`);
+  return lines.length > 0 ? lines.join('\n') : '• Consultar canal de transferencia autorizado en tienda';
+}
 
 const kpiTotalCustomers = document.getElementById('kpi-total-customers');
 const kpiFrequentCustomers = document.getElementById('kpi-frequent-customers');
@@ -54,31 +80,36 @@ function normalizeWhatsAppPhone(phone) {
 }
 
 function buildCreditCollectionMessage(customer) {
+  const storeName = (storeSettings.store_name || 'MUCADELE LICORES').toUpperCase();
   const pendingOrders = customer.orders.filter(
     (o) => o.payment_method === 'credito' && o.payment_status === 'pending'
   );
-  const facturasList = pendingOrders
-    .map((o) => `• Factura #${o.order_number} (${formatCOP(o.total)}) - ${new Date(o.created_at).toLocaleDateString('es-CO')}`)
-    .join('\n');
+  const itemsLines = pendingOrders.map(
+    (o) => `• Comprobante #${o.order_number} (${formatCOP(o.total)}) - ${new Date(o.created_at).toLocaleDateString('es-CO')}`
+  );
+  if (Number(customer.legacy_debt) > 0) {
+    itemsLines.push(`• Saldo anterior de cartera (${formatCOP(customer.legacy_debt)})`);
+  }
 
   return (
-    `Hola *${customer.name}*, te saludamos cordialmente de *MUCADELE LICORES* 🍷\n\n` +
+    `Hola *${customer.name}*, te saludamos cordialmente de *${storeName}*\n\n` +
     `Te compartimos el estado de cuenta de tus compras a crédito a la fecha:\n\n` +
     `📌 *Saldo total pendiente por pagar:* *${formatCOP(customer.total_debt)}*\n` +
-    `📋 *Facturas pendientes (${pendingOrders.length}):*\n` +
-    `${facturasList || '• Facturas pendientes registradas'}\n\n` +
+    `📋 *Detalle pendiente:*\n` +
+    `${itemsLines.join('\n') || '• Saldo pendiente registrado'}\n\n` +
     `Medios de pago para transferencia:\n` +
-    `• Nequi / Daviplata: 301 515 3867\n` +
-    `• Bancolombia: Cta Ahorros 123-456789-00\n\n` +
+    `${getPaymentChannelsLines()}\n\n` +
     `Por favor envíanos el comprobante por este medio una vez realizado el pago. ¡Muchas gracias por tu preferencia!`
   );
 }
 
 function buildLoyaltyMessage(customer) {
+  const storeName = (storeSettings.store_name || 'MUCADELE LICORES').toUpperCase();
+  const phone = storeSettings.store_phone || '+57 301 515 3867';
   return (
-    `Hola *${customer.name}*, te saludamos de *MUCADELE LICORES* 🍷\n\n` +
-    `Queremos agradecerte por ser uno de nuestros clientes preferenciales con nosotros. ¿En qué podemos servirte hoy? ` +
-    `Recuerda que tenemos licores nacionales e importados y domicilios rápidos en Santa Marta al WhatsApp +57 301 515 3867. 🛵💨`
+    `Hola *${customer.name}*, te saludamos de *${storeName}*\n\n` +
+    `Queremos agradecerte por tu preferencia con nosotros. ¿En qué podemos servirte hoy? ` +
+    `Recuerda que tenemos licores nacionales e importados y domicilios rápidos en Santa Marta al WhatsApp ${phone}.`
   );
 }
 
@@ -323,6 +354,7 @@ function openSettleModal(cust) {
   const pendingOrders = cust.orders.filter(
     (o) => o.payment_method === 'credito' && o.payment_status === 'pending'
   );
+  const legacyDebt = Math.max(0, Number(cust.legacy_debt || 0));
 
   settleContent.innerHTML = `
     <div style="background:var(--surface);padding:0.85rem;border-radius:10px;">
@@ -331,34 +363,60 @@ function openSettleModal(cust) {
       <span style="font-size:1.35rem;font-weight:800;color:var(--danger);display:block;">${formatCOP(cust.total_debt)}</span>
     </div>
 
-    <div>
-      <label style="font-size:0.85rem;font-weight:700;display:block;margin-bottom:0.4rem;">
-        Facturas por liquidar (${pendingOrders.length}):
-      </label>
-      <div style="display:flex;flex-direction:column;gap:0.4rem;max-height:180px;overflow-y:auto;">
-        ${pendingOrders
-          .map(
-            (o) => `
-          <label style="display:flex;justify-content:space-between;align-items:center;background:#FFF;border:1px solid var(--border);border-radius:8px;padding:0.6rem;cursor:pointer;">
-            <span>
-              <input type="checkbox" class="settle-check" value="${escapeHTML(o.order_number)}" checked>
-              <strong>#${escapeHTML(o.order_number)}</strong>
-              <span style="font-size:0.8rem;color:var(--muted);">(${new Date(o.created_at).toLocaleDateString('es-CO')})</span>
-            </span>
-            <strong>${formatCOP(o.total)}</strong>
-          </label>
-        `
-          )
-          .join('')}
+    ${
+      legacyDebt > 0
+        ? `
+      <div style="background:#FFF7ED;border:1px solid #FED7AA;border-radius:10px;padding:0.75rem;">
+        <label style="display:flex;justify-content:space-between;align-items:center;cursor:pointer;font-weight:700;">
+          <span>
+            <input type="checkbox" id="settle-legacy-check" checked>
+            Saldo anterior / Cartera migrada
+          </span>
+          <strong style="color:var(--danger);">${formatCOP(legacyDebt)}</strong>
+        </label>
+        <div style="margin-top:0.5rem;">
+          <label for="settle-legacy-amount" style="font-size:0.8rem;color:#9A3412;display:block;margin-bottom:0.2rem;">Monto a abonar o liquidar ($ COP):</label>
+          <input type="number" id="settle-legacy-amount" min="100" max="${legacyDebt}" value="${legacyDebt}" inputmode="numeric" style="width:100%;height:40px;border:1px solid #FDBA74;border-radius:8px;padding:0 0.75rem;font-family:inherit;font-weight:700;">
+        </div>
       </div>
-    </div>
+    `
+        : ''
+    }
+
+    ${
+      pendingOrders.length > 0
+        ? `
+      <div>
+        <label style="font-size:0.85rem;font-weight:700;display:block;margin-bottom:0.4rem;">
+          Comprobantes POS por liquidar (${pendingOrders.length}):
+        </label>
+        <div style="display:flex;flex-direction:column;gap:0.4rem;max-height:180px;overflow-y:auto;">
+          ${pendingOrders
+            .map(
+              (o) => `
+            <label style="display:flex;justify-content:space-between;align-items:center;background:#FFF;border:1px solid var(--border);border-radius:8px;padding:0.6rem;cursor:pointer;">
+              <span>
+                <input type="checkbox" class="settle-check" value="${escapeHTML(o.order_number)}" checked>
+                <strong>#${escapeHTML(o.order_number)}</strong>
+                <span style="font-size:0.8rem;color:var(--muted);">(${new Date(o.created_at).toLocaleDateString('es-CO')})</span>
+              </span>
+              <strong>${formatCOP(o.total)}</strong>
+            </label>
+          `
+            )
+            .join('')}
+        </div>
+      </div>
+    `
+        : ''
+    }
 
     <div>
       <label for="settle-method-select" style="font-size:0.85rem;font-weight:700;display:block;margin-bottom:0.4rem;">
         Método de pago recibido:
       </label>
       <select id="settle-method-select" style="width:100%;height:44px;border:1px solid var(--border);border-radius:8px;padding:0 0.75rem;font-family:inherit;font-size:0.95rem;">
-        <option value="efectivo">💵 Efectivo (Recibido en caja)</option>
+        <option value="efectivo">💵 Efectivo (Suma automáticamente a caja activa)</option>
         <option value="transferencia">🏛️ Transferencia Bancaria / Nequi / Daviplata</option>
         <option value="tarjeta_debito">💳 Tarjeta Débito (Datáfono)</option>
         <option value="tarjeta_credito">💳 Tarjeta de Crédito (Datáfono)</option>
@@ -384,19 +442,40 @@ function openSettleModal(cust) {
 
   document.getElementById('confirm-settle-all-btn').onclick = async () => {
     const checkedBoxes = Array.from(settleContent.querySelectorAll('.settle-check:checked'));
-    if (checkedBoxes.length === 0) {
-      alert('Seleccione al menos una factura para liquidar.');
+    const legacyCheck = document.getElementById('settle-legacy-check');
+    const shouldSettleLegacy = Boolean(legacyCheck && legacyCheck.checked && legacyDebt > 0);
+    const legacyAmt = shouldSettleLegacy ? Number(document.getElementById('settle-legacy-amount')?.value || legacyDebt) : 0;
+
+    if (checkedBoxes.length === 0 && !shouldSettleLegacy) {
+      alert('Seleccione al menos una cuenta o saldo para liquidar.');
       return;
     }
     const method = document.getElementById('settle-method-select').value;
     const notes = document.getElementById('settle-notes-input').value.trim();
-
     const orderNumbers = checkedBoxes.map((cb) => cb.value);
 
-    settleContent.innerHTML = `<p style="text-align:center;padding:2rem 0;color:var(--muted);">Procesando pagos en la base de datos D1...</p>`;
+    settleContent.innerHTML = `<p style="text-align:center;padding:2rem 0;color:var(--muted);">Registrando abono de cartera...</p>`;
 
     for (const ordNum of orderNumbers) {
       await settleOrder(ordNum, method, notes, false);
+    }
+
+    if (shouldSettleLegacy && legacyAmt > 0) {
+      const resLeg = await fetch('/api/customers/settle-balance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customer_id: cust.db_customer_id || null,
+          doc_number: cust.doc || '',
+          amount: legacyAmt,
+          paid_method: method,
+          notes,
+        }),
+      });
+      const dataLeg = await resLeg.json().catch(() => ({}));
+      if (!resLeg.ok || !dataLeg.ok) {
+        alert('Error abonando saldo anterior: ' + (dataLeg.error || 'Error'));
+      }
     }
 
     settleDialog.close();
@@ -430,4 +509,4 @@ async function settleOrder(orderNumber, paidMethod, notes = '', autoReload = tru
 }
 
 // Iniciar al cargar
-fetchCustomers();
+loadStoreSettings().finally(() => fetchCustomers());

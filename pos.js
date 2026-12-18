@@ -373,9 +373,9 @@ function renderPOSTicket() {
     if (posCustomerPhone) posCustomerPhone.required = true;
     if (posCustomerAddress) posCustomerAddress.required = true;
     if (posCustomerName) posCustomerName.placeholder = 'Nombre del cliente (Domicilio)';
-    if (posDeliveryLabel) posDeliveryLabel.textContent = 'Domicilio Shipday';
+    if (posDeliveryLabel) posDeliveryLabel.textContent = 'Costo de domicilio';
     if (posDeliveryFee) posDeliveryFee.textContent = formatCOP(fee);
-    if (posSubmitLabel) posSubmitLabel.textContent = 'Despachar motorizado';
+    if (posSubmitLabel) posSubmitLabel.textContent = 'Cobrar y despachar domicilio';
   }
 
   if (posSubtotal) posSubtotal.textContent = formatCOP(subtotal);
@@ -434,6 +434,13 @@ function openPaymentModal() {
   const { total } = getTicketTotal();
   const tab = getActiveTab();
   if (tab.ticket.length === 0 || total <= 0) return;
+
+  const mustHaveShift = Number(window.storeSettings?.require_open_shift ?? 1) === 1;
+  if (mustHaveShift && !currentShiftData) {
+    alert('⚠️ Primero debes iniciar el turno de caja e ingresar la base inicial en efectivo antes de cobrar.');
+    openShiftDialog('open');
+    return;
+  }
 
   payModalTotalDisplay.textContent = formatCOP(total);
   activePaymentMethod = 'efectivo';
@@ -866,7 +873,7 @@ async function executeOrderSubmission() {
   const confirmBtn = document.getElementById('confirm-pay-btn');
   if (confirmBtn) {
     confirmBtn.disabled = true;
-    confirmBtn.innerHTML = '<span>Procesando venta en base de datos...</span>';
+    confirmBtn.innerHTML = '<span>Registrando venta...</span>';
   }
 
   try {
@@ -887,7 +894,8 @@ async function executeOrderSubmission() {
         deliveryFee: fee,
         discountAmount,
         discountDetails: paymentDetails.discount || null,
-        skipShipday: false,
+        skipShipday: tab.saleMode !== 'delivery',
+        fromPos: true,
         items: tab.ticket.map((i) => ({
           id: i.id,
           name: i.name,
@@ -900,7 +908,13 @@ async function executeOrderSubmission() {
 
     const data = await response.json();
     if (!response.ok || !data.ok) {
-      throw new Error(data.error || 'Error al registrar la venta en Cloudflare D1.');
+      if (response.status === 409 && data.code === 'SHIFT_REQUIRED') {
+        paymentModal.close();
+        alert('⚠️ ' + (data.error || 'Debes abrir un turno de caja antes de cobrar.'));
+        openShiftDialog('open');
+        return;
+      }
+      throw new Error(data.error || 'No se pudo registrar la venta.');
     }
 
     const saleRecord = {
@@ -949,7 +963,7 @@ async function executeOrderSubmission() {
 
     saveTabsState();
     syncActiveTabToForm();
-    await syncPOSCatalogAndCarriers();
+    await Promise.all([syncPOSCatalogAndCarriers(), checkCurrentShift()]);
     renderTabs();
     renderPOSCatalog();
     renderPOSTicket();
@@ -992,48 +1006,73 @@ function normalizeWhatsAppPhone(phone) {
   return '';
 }
 
+function getPaymentChannelsText() {
+  const s = window.storeSettings || {};
+  const lines = [];
+  const nequi = (s.nequi_number || '301 515 3867').trim();
+  const davi = (s.daviplata_number || '').trim();
+  if (nequi && davi && nequi === davi) {
+    lines.push(`• Nequi / Daviplata: ${nequi}`);
+  } else {
+    if (nequi) lines.push(`• Nequi: ${nequi}`);
+    if (davi) lines.push(`• Daviplata: ${davi}`);
+  }
+  const bank = (s.bank_account_info || '').trim();
+  if (bank) lines.push(`• Cuenta Bancaria: ${bank}`);
+  return lines.length > 0 ? lines.join('\n') : '• Consultar canal de transferencia autorizado en tienda';
+}
+
 function buildCreditWhatsAppText(order) {
+  const s = window.storeSettings || {};
+  const storeName = (s.store_name || 'MUCADELE LICORES').toUpperCase();
+  const storeAddress = s.store_address || 'Calle 11 # 24-36, Santa Marta';
+  const storePhone = s.store_phone || '+57 301 515 3867';
   const itemsText = (order.items || [])
     .map((i) => `• ${i.quantity}x ${i.name} - ${formatCOP(i.price * i.quantity)}`)
     .join('\n');
 
+  const isCredit = order.paymentStatus === 'pending' || order.paymentMethod === 'credito';
+  const headerLabel = isCredit ? 'COMPROBANTE DE CRÉDITO' : 'COMPROBANTE DE COMPRA';
+
   return (
-    `🧾 *MUCADELE LICORES - COMPROBANTE DE CRÉDITO*\n` +
-    `📍 Calle 11 # 24-36, Santa Marta\n` +
-    `📞 WhatsApp: +57 301 515 3867\n\n` +
-    `Estimado(a) *${order.customerName || 'Cliente'}*, confirmamos el registro de su compra a crédito:\n\n` +
-    `📋 *Factura:* #${order.orderNumber}\n` +
+    `🧾 *${storeName} - ${headerLabel}*\n` +
+    `📍 ${storeAddress}\n` +
+    `📞 WhatsApp: ${storePhone}\n\n` +
+    `Estimado(a) *${order.customerName || 'Cliente'}*, confirmamos el registro de su ${isCredit ? 'compra a crédito' : 'compra'}:\n\n` +
+    `📋 *Comprobante:* #${order.orderNumber}\n` +
     `📅 *Fecha:* ${order.timestamp || new Date().toLocaleString('es-CO')}\n` +
     (order.customerDoc ? `🪪 *Doc / Identificación:* ${order.customerDoc}\n` : '') +
-    `💳 *Método:* A CRÉDITO (Cuenta por cobrar)\n` +
-    `⏳ *Estado:* PENDIENTE DE PAGO\n\n` +
+    `💳 *Método:* ${isCredit ? 'A CRÉDITO (Cuenta por cobrar)' : (order.paymentMethod || 'Contado').toUpperCase()}\n` +
+    `⏳ *Estado:* ${isCredit ? 'PENDIENTE DE PAGO' : 'PAGADO'}\n\n` +
     `🛍️ *Detalle de productos:*\n` +
     `${itemsText || '• Productos registrados en el punto de venta'}\n\n` +
     (order.discountAmount ? `🏷️ *Descuento:* -${formatCOP(order.discountAmount)}${order.discountDetails?.reason ? ` (${order.discountDetails.reason})` : ''}\n` : '') +
     (order.fee ? `🛵 *Domicilio:* ${formatCOP(order.fee)}\n` : '') +
-    `💰 *TOTAL POR COBRAR:* *${formatCOP(order.total)}*\n\n` +
-    `📌 *Cuentas disponibles para transferencia:*\n` +
-    `• Nequi / Daviplata: 301 515 3867\n` +
-    `• Bancolombia: Cta Ahorros 123-456789-00\n\n` +
-    `Por favor envíanos soporte de pago por este chat una vez realizado. ¡Muchas gracias por tu preferencia!`
+    `💰 *TOTAL:* *${formatCOP(order.total)}*\n` +
+    (isCredit
+      ? `\n📌 *Canales disponibles para transferencia:*\n${getPaymentChannelsText()}\n\nPor favor envíanos soporte de pago por este chat una vez realizado.`
+      : '') +
+    `\n¡Muchas gracias por tu preferencia!`
   );
 }
 
-function buildReminderWhatsAppText(customerName, totalDebt, orders) {
-  const ordList = (orders || [])
-    .map((o) => `• Factura #${o.order_number} (${formatCOP(o.total)})`)
-    .join('\n');
+function buildReminderWhatsAppText(customerName, totalDebt, orders, legacyDebt = 0) {
+  const s = window.storeSettings || {};
+  const storeName = (s.store_name || 'MUCADELE LICORES').toUpperCase();
+  const lines = (orders || []).map((o) => `• Comprobante #${o.order_number} (${formatCOP(o.total)})`);
+  if (Number(legacyDebt) > 0) {
+    lines.push(`• Saldo anterior de cartera (${formatCOP(legacyDebt)})`);
+  }
 
   return (
-    `Hola *${customerName || 'Cliente'}*, te saludamos de *MUCADELE LICORES* 🍷\n\n` +
+    `Hola *${customerName || 'Cliente'}*, te saludamos de *${storeName}*\n\n` +
     `Te compartimos un resumen de tu estado de cuenta a crédito a la fecha:\n\n` +
     `📌 *Saldo total pendiente:* *${formatCOP(totalDebt)}*\n` +
-    `📋 *Facturas adeudadas (${orders ? orders.length : 1}):*\n` +
-    `${ordList || '• Facturas pendientes registradas'}\n\n` +
+    `📋 *Detalle pendiente:*\n` +
+    `${lines.join('\n') || '• Saldo pendiente registrado'}\n\n` +
     `Medios de pago para transferencia:\n` +
-    `• Nequi / Daviplata: 301 515 3867\n` +
-    `• Bancolombia: Cta Ahorros 123-456789-00\n\n` +
-    `Por favor confírmanos el comprobante por este medio al realizar tu pago. ¡Muchas gracias por tu confianza! 🙏`
+    `${getPaymentChannelsText()}\n\n` +
+    `Por favor confírmanos el comprobante por este medio al realizar tu pago. ¡Muchas gracias por tu confianza!`
   );
 }
 
@@ -1075,7 +1114,7 @@ function showReceiptModal(sale) {
       </div>
       <hr style="border:none;border-top:1px dashed #999;margin:0.5rem 0;">
       <div>
-        <strong>Modalidad:</strong> ${sale.saleMode === 'pos_counter' ? 'VENTA EN LOCAL (SIN DOMICILIO)' : 'DOMICILIO SHIPDAY'}<br>
+        <strong>Modalidad:</strong> ${sale.saleMode === 'pos_counter' ? 'VENTA EN MOSTRADOR (ENTREGA INMEDIATA)' : 'ENTREGA A DOMICILIO'}<br>
         <strong>Cliente:</strong> ${escapeHTML(sale.customerName)}<br>
         ${sale.customerDoc ? `<strong>Doc/NIT:</strong> ${escapeHTML(sale.customerDoc)}<br>` : ''}
         ${sale.customerPhone ? `<strong>Tel:</strong> ${escapeHTML(sale.customerPhone)}<br>` : ''}
@@ -1138,9 +1177,13 @@ function showReceiptModal(sale) {
       <button type="button" id="print-receipt-btn" class="pos-charge-btn" style="flex:1;justify-content:center;height:48px;">
         🖨️ Imprimir Recibo (80mm)
       </button>
-      <button type="button" id="btn-issue-dian-invoice" class="btn-outline" style="flex:1;justify-content:center;height:48px;font-weight:700;display:inline-flex;align-items:center;gap:0.4rem;color:#0284C7;border-color:#0284C7;">
-        📄 Factura Electrónica DIAN
-      </button>
+      ${
+        Number(window.storeSettings?.dian_enabled) === 1
+          ? `<button type="button" id="btn-issue-dian-invoice" class="btn-outline" style="flex:1;justify-content:center;height:48px;font-weight:700;display:inline-flex;align-items:center;gap:0.4rem;color:#0284C7;border-color:#0284C7;">
+               📄 Factura Electrónica DIAN
+             </button>`
+          : ''
+      }
       <a href="${waHref}" target="_blank" rel="noopener noreferrer" class="pos-charge-btn" style="background:#25D366;border-color:#25D366;color:#FFF;flex:1.2;justify-content:center;height:48px;text-decoration:none;display:inline-flex;align-items:center;gap:0.4rem;font-weight:700;">
         📲 Enviar Comprobante WhatsApp
       </a>
@@ -1244,7 +1287,7 @@ diagTabShipdayBtn?.addEventListener('click', () => switchOrdersDialogView('shipd
 // --- 6. CARGA DE ARQUEO EN TIEMPO REAL Y CUENTAS POR COBRAR ---
 async function loadOrdersAndKPIs() {
   switchOrdersDialogView('arqueo');
-  arqueoBreakdownTbody.innerHTML = `<tr><td colspan="3" style="text-align:center;color:var(--muted);">Cargando arqueo en vivo desde Cloudflare D1...</td></tr>`;
+  arqueoBreakdownTbody.innerHTML = `<tr><td colspan="3" style="text-align:center;color:var(--muted);">Cargando cuadre de caja en vivo...</td></tr>`;
 
   try {
     const resp = await fetch('/api/order?list=active');
@@ -1300,20 +1343,25 @@ async function loadOrdersAndKPIs() {
         .map((c) => {
           const rawPhone = c.customer_phone || (String(c.customer_doc || '').replace(/\D/g, '').length >= 10 ? c.customer_doc : '');
           const waPhone = normalizeWhatsAppPhone(rawPhone);
-          const reminderMsg = buildReminderWhatsAppText(c.customer_name, c.total_debt, c.orders);
+          const reminderMsg = buildReminderWhatsAppText(c.customer_name, c.total_debt, c.orders, c.legacy_debt || 0);
           const waHref = waPhone
             ? `https://wa.me/${waPhone}?text=${encodeURIComponent(reminderMsg)}`
             : `https://wa.me/?text=${encodeURIComponent(reminderMsg)}`;
+
+          const orderBadges = [
+            ...(c.orders || []).map((o) => `<span>#${escapeHTML(o.order_number)} (${formatCOP(o.total)})</span>`),
+            ...(Number(c.legacy_debt) > 0 ? [`<span>Saldo anterior (${formatCOP(c.legacy_debt)})</span>`] : []),
+          ].join(' · ');
 
           return `
           <div class="credit-customer-card">
             <div class="credit-customer-info">
               <h4>${escapeHTML(c.customer_name)}</h4>
               <div style="font-size:0.85rem;color:var(--muted);">
-                Doc/Tel: <strong>${escapeHTML(c.customer_doc || c.customer_phone || 'N/A')}</strong> · ${c.orders.length} factura(s) adeudada(s)
+                Doc/Tel: <strong>${escapeHTML(c.customer_doc || c.customer_phone || 'N/A')}</strong>
               </div>
               <div style="font-size:0.8rem;margin-top:0.25rem;">
-                ${c.orders.map((o) => `<span>#${escapeHTML(o.order_number)} (${formatCOP(o.total)})</span>`).join(' · ')}
+                ${orderBadges}
               </div>
             </div>
             <div style="text-align:right;">
@@ -1324,7 +1372,7 @@ async function loadOrdersAndKPIs() {
                 <a href="${waHref}" target="_blank" rel="noopener noreferrer" class="btn-outline" style="height:36px;font-size:0.82rem;border-color:#25D366;color:#128C7E;display:inline-flex;align-items:center;gap:0.3rem;text-decoration:none;font-weight:700;">
                   📲 Cobrar WhatsApp
                 </a>
-                <button type="button" class="btn-outline settle-credit-btn" data-customer="${escapeHTML(c.customer_name)}" data-order-nums="${escapeHTML(c.orders.map((o) => o.order_number).join(','))}" style="height:36px;font-size:0.82rem;border-color:var(--action);color:var(--action);">
+                <button type="button" class="btn-outline settle-credit-btn" data-customer="${escapeHTML(c.customer_name)}" data-customer-id="${escapeHTML(c.customer_id || '')}" data-customer-doc="${escapeHTML(c.customer_doc || '')}" data-legacy-debt="${Number(c.legacy_debt || 0)}" data-order-nums="${escapeHTML((c.orders || []).map((o) => o.order_number).join(','))}" style="height:36px;font-size:0.82rem;border-color:var(--action);color:var(--action);">
                   Cobrar / Marcar Pagado ✓
                 </button>
               </div>
@@ -1338,7 +1386,7 @@ async function loadOrdersAndKPIs() {
     // Actualizar Pedidos Shipday
     const shipdayOrders = data.orders || [];
     if (shipdayOrders.length === 0) {
-      liveOrdersContainer.innerHTML = `<p style="color:var(--muted);margin:0;">No hay órdenes activas en Shipday en este momento.</p>`;
+      liveOrdersContainer.innerHTML = `<p style="color:var(--muted);margin:0;">No hay domicilios en curso en este momento.</p>`;
     } else {
       liveOrdersContainer.innerHTML = shipdayOrders
         .slice(0, 15)
@@ -1444,10 +1492,13 @@ creditsListContainer?.addEventListener('click', async (event) => {
   const btn = event.target.closest('.settle-credit-btn');
   if (!btn) return;
   const cust = btn.getAttribute('data-customer');
+  const custId = btn.getAttribute('data-customer-id');
+  const custDoc = btn.getAttribute('data-customer-doc');
+  const legacyDebt = Number(btn.getAttribute('data-legacy-debt') || 0);
   const orderNums = (btn.getAttribute('data-order-nums') || '').split(',').filter(Boolean);
-  if (orderNums.length === 0) return;
+  if (orderNums.length === 0 && legacyDebt <= 0) return;
 
-  const ok = confirm(`¿Confirmar cobro de las facturas (${orderNums.join(', ')}) del cliente "${cust}"?`);
+  const ok = confirm(`¿Confirmar recepción de pago en efectivo de la deuda pendiente del cliente "${cust}"?`);
   if (!ok) return;
 
   btn.disabled = true;
@@ -1469,8 +1520,24 @@ creditsListContainer?.addEventListener('click', async (event) => {
         throw new Error(`Error actualizando orden #${num}`);
       }
     }
-    alert(`Crédito de ${cust} cancelado con éxito.`);
-    await loadOrdersAndKPIs();
+    if (legacyDebt > 0 && (custId || custDoc)) {
+      const respLegacy = await fetch('/api/customers/settle-balance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          customer_id: custId ? Number(custId) : null,
+          doc_number: custDoc || '',
+          amount: legacyDebt,
+          paid_method: 'efectivo',
+          notes: 'Cobrado en mostrador POS',
+        }),
+      });
+      if (!respLegacy.ok) {
+        throw new Error('Error liquidando saldo anterior de cartera.');
+      }
+    }
+    alert(`Crédito de ${cust} saldado con éxito y sumado a caja.`);
+    await Promise.all([loadOrdersAndKPIs(), checkCurrentShift()]);
   } catch (err) {
     alert(err.message);
   } finally {
@@ -1689,6 +1756,10 @@ function updateDiscountModalPreview() {
 }
 
 function openDiscountModal() {
+  if (window.posUserRole === 'cajero') {
+    alert('Solo el superadmin puede aplicar descuentos.');
+    return;
+  }
   const tab = getActiveTab();
   if ((tab.ticket || []).length === 0) {
     alert('Agregue productos a la venta antes de aplicar un descuento.');
@@ -1809,18 +1880,36 @@ removeDiscountBtn?.addEventListener('click', () => {
 /* ==========================================================================
    CONTROL DE ACCESO Y ROL (CAJERO VS SUPERADMIN)
    ========================================================================== */
+async function loadPOSStoreSettings() {
+  try {
+    const resp = await fetch('/api/settings');
+    if (resp.ok) {
+      const data = await resp.json();
+      if (data.ok && data.settings) {
+        window.storeSettings = data.settings;
+      }
+    }
+  } catch {}
+}
+
 async function initPOSUserRole() {
+  loadPOSStoreSettings();
   try {
     const resp = await fetch('/api/auth');
     if (resp.ok) {
       const data = await resp.json();
+      window.posUserRole = data.role || null;
       const adminLink = document.getElementById('pos-admin-nav-link');
       const userBadge = document.getElementById('pos-user-badge');
       if (data.ok && data.role === 'cajero') {
         if (adminLink) adminLink.style.display = 'none';
+        const discountBtn = document.getElementById('open-discount-modal-btn');
+        if (discountBtn) discountBtn.style.display = 'none';
+        const removeDiscountBtnEl = document.getElementById('remove-discount-btn');
+        if (removeDiscountBtnEl) removeDiscountBtnEl.style.display = 'none';
         if (userBadge) {
           userBadge.style.display = 'inline-block';
-          userBadge.textContent = '👤 CAJERO (Solo Ventas)';
+          userBadge.textContent = `👤 ${data.user || 'CAJERO'} (Solo Ventas)`;
           userBadge.title = 'Rol: Cajero. Permiso exclusivo para vender y cobrar.';
         }
       } else if (data.ok && data.role === 'admin') {
@@ -1954,11 +2043,17 @@ function setupShiftEvents() {
     });
   });
 
-  document.getElementById('submit-open-shift-btn')?.addEventListener('click', async () => {
+  document.getElementById('submit-open-shift-btn')?.addEventListener('click', async (ev) => {
+    const openBtn = ev.currentTarget;
     const baseInput = document.getElementById('shift-open-base');
     const notesInput = document.getElementById('shift-open-notes');
     const initial_cash = Number(baseInput?.value) || 0;
     const notes = notesInput?.value || '';
+
+    if (openBtn) {
+      openBtn.disabled = true;
+      openBtn.textContent = 'Abriendo turno...';
+    }
 
     try {
       const resp = await fetch('/api/pos/shift/open', {
@@ -1971,11 +2066,15 @@ function setupShiftEvents() {
         alert('Error: ' + data.error);
         return;
       }
-      alert('🎉 ' + data.message);
       document.getElementById('shift-dialog')?.close();
       await checkCurrentShift();
     } catch (err) {
       alert('Error de conexión al abrir turno: ' + err.message);
+    } finally {
+      if (openBtn) {
+        openBtn.disabled = false;
+        openBtn.textContent = '🟢 Iniciar Turno de Caja';
+      }
     }
   });
 
@@ -2079,6 +2178,7 @@ function setupShiftEvents() {
           </div>
           <div class="arqueo-receipt-row"><span>Base Inicial:</span><span>${formatCOP(s.initial_cash)}</span></div>
           <div class="arqueo-receipt-row"><span>Ventas en Efectivo:</span><span>${formatCOP(s.total_sales_cash)}</span></div>
+          ${s.total_manual_income ? `<div class="arqueo-receipt-row"><span>Ingresos / Abonos Cartera:</span><span>+${formatCOP(s.total_manual_income)}</span></div>` : ''}
           <div class="arqueo-receipt-row"><span>Gastos / Retiros:</span><span>-${formatCOP(s.total_expenses)}</span></div>
           <hr style="border:none;border-top:1px dashed #000;margin:0.4rem 0;">
           <div class="arqueo-receipt-row"><strong>Efectivo Esperado:</strong><strong>${formatCOP(s.expected_cash)}</strong></div>

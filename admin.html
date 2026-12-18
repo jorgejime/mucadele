@@ -80,6 +80,9 @@
       <a href="/clientes" class="admin-tab-btn" style="text-decoration:none;display:inline-flex;align-items:center;color:inherit;font-weight:700;">
         6. 👥 Clientes
       </a>
+      <button type="button" class="admin-tab-btn" role="tab" data-tab="settings" aria-selected="false">
+        7. ⚙️ Negocio, Cajeros y Alegra
+      </button>
     </nav>
 
     <!-- SECCIÓN 1: INVENTARIO Y PRODUCTOS -->
@@ -137,7 +140,7 @@
               <span>🤖 📸</span> Cargar Factura de Compra con IA (PDF o Foto)
             </h2>
             <p class="admin-section-desc" style="color:#15803D;">
-              Sube la factura física (foto con el celular) o archivo PDF de tu distribuidor (Bavaria, Diageo, Dislicores, etc.). La Inteligencia Artificial extraerá automáticamente productos, cantidades y costos, cotejará con el catálogo y llenará el inventario real en Cloudflare D1.
+              Sube la factura física (foto con el celular) o archivo PDF de tu distribuidor (Bavaria, Diageo, Dislicores, etc.). La Inteligencia Artificial extraerá automáticamente productos, cantidades y costos, cotejará con el catálogo y sumará las unidades al inventario real.
             </p>
           </div>
         </div>
@@ -217,7 +220,7 @@
               Descartar
             </button>
             <button type="button" id="apply-invoice-to-d1-btn" class="btn-primary" style="height:46px;padding:0 1.75rem;font-weight:800;background:var(--action);border-color:var(--action);display:inline-flex;align-items:center;gap:0.4rem;font-size:0.95rem;">
-              📥 Confirmar e Ingresar a Inventario Real (Cloudflare D1)
+              📥 Confirmar e Ingresar al Inventario
             </button>
           </div>
         </div>
@@ -436,8 +439,8 @@
     <section id="tab-dian" class="admin-card" hidden>
       <div class="admin-section-header">
         <div>
-          <h2 class="admin-section-title">📜 Facturación Electrónica DIAN UBL 2.1</h2>
-          <p class="admin-section-desc">Módulo de emisión fiscal bajo modalidad Software Propio. Cumplimiento Anexo Técnico 1.9 DIAN.</p>
+          <h2 class="admin-section-title">📜 Facturación Electrónica DIAN (Preparado para Formalización 2027)</h2>
+          <p class="admin-section-desc">Actualmente el POS opera en modo Comprobante Interno (sin botón DIAN en caja). Puedes activar la emisión DIAN desde la pestaña 7 cuando inicie la formalización en 2027.</p>
         </div>
         <div style="display:flex;gap:0.75rem;align-items:center;flex-wrap:wrap;">
           <span id="dian-env-badge" class="badge" style="background:#FEF3C7;color:#92400E;font-weight:700;padding:6px 14px;border-radius:20px;font-size:0.85rem;">Ambiente: Habilitación (2)</span>
@@ -525,6 +528,155 @@
             <tr><td colspan="7" style="text-align:center;padding:2rem;color:var(--text-sub,#6B7280);">Cargando facturas DIAN...</td></tr>
           </tbody>
         </table>
+      </div>
+    </section>
+
+    <!-- SECCIÓN 7: CONFIGURACIÓN DEL NEGOCIO, CAJEROS Y CORTE ALEGRA -->
+    <section id="tab-settings" class="admin-card" hidden>
+      <!-- Bloque A: Corte y Sincronización 1-Clic desde Alegra POS -->
+      <div class="admin-panel-callout" style="background:#EFF6FF;border:1.5px solid #93C5FD;border-radius:14px;padding:1.25rem;margin-bottom:1.5rem;">
+        <div class="admin-section-header">
+          <div>
+            <h2 class="admin-section-title" style="color:#1E3A8A;margin-bottom:0.25rem;">🔄 Corte Final y Sincronización desde Alegra POS</h2>
+            <p class="admin-section-desc" style="color:#1D4ED8;">
+              El día que den de baja Alegra POS, ingresa aquí el correo y el Token API de Alegra (<em>Configuración → Integraciones → API</em>) para traer en un solo clic el inventario actualizado al minuto, precios vigentes, clientes y saldos reales por cobrar.
+            </p>
+          </div>
+        </div>
+
+        <form id="alegra-sync-form" action="/api/admin/alegra/sync" method="POST" style="display:grid;gap:1rem;margin-top:0.75rem;">
+          <fieldset style="border:none;padding:0;margin:0;display:grid;grid-template-columns:repeat(auto-fit, minmax(min(240px, 100%), 1fr));gap:0.85rem;">
+            <legend style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);">Credenciales API Alegra</legend>
+            <div class="admin-form-group">
+              <label for="alegra-sync-email" class="admin-form-label">Correo de Usuario Alegra *</label>
+              <input type="email" id="alegra-sync-email" name="alegra_email" autocomplete="email" required placeholder="usuario@correo.com" class="admin-form-input">
+            </div>
+            <div class="admin-form-group">
+              <label for="alegra-sync-token" class="admin-form-label">Token API de Alegra *</label>
+              <input type="password" id="alegra-sync-token" name="alegra_token" autocomplete="off" required placeholder="Pegar Token API de Alegra" class="admin-form-input">
+            </div>
+          </fieldset>
+
+          <div style="display:flex;gap:1.25rem;flex-wrap:wrap;align-items:center;">
+            <label class="admin-checkbox-row" style="margin:0;">
+              <input type="checkbox" id="alegra-sync-products" name="sync_products" checked class="admin-checkbox-input">
+              Productos, Precios y Stock Actual
+            </label>
+            <label class="admin-checkbox-row" style="margin:0;">
+              <input type="checkbox" id="alegra-sync-customers" name="sync_customers" checked class="admin-checkbox-input">
+              Clientes y Saldos por Cobrar
+            </label>
+            <label class="admin-checkbox-row" style="margin:0;">
+              <input type="checkbox" id="alegra-sync-suppliers" name="sync_suppliers" checked class="admin-checkbox-input">
+              Proveedores
+            </label>
+          </div>
+
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap;">
+            <div id="alegra-sync-status" aria-live="polite" style="font-size:0.88rem;font-weight:700;color:#1E3A8A;"></div>
+            <button type="submit" id="btn-run-alegra-sync" class="pos-charge-btn" style="height:44px;padding:0 1.4rem;background:#1D4ED8;border-color:#1D4ED8;">
+              🔄 Ejecutar Sincronización con Alegra Ahora
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <!-- Bloque B: Datos del Establecimiento, Cuentas de Recaudo y Modo DIAN 2027 -->
+      <div class="admin-two-cols" style="margin-bottom:1.5rem;">
+        <div class="admin-form-card">
+          <h3 class="admin-section-subtitle">🏪 Configuración del Negocio y Canales de Pago</h3>
+          <p class="admin-section-desc">
+            Estos datos se muestran en recibos térmicos, comprobantes de WhatsApp y recordatorios de cobro de cartera.
+          </p>
+          <form id="store-settings-form" action="/api/admin/settings" method="POST" class="admin-form">
+            <div class="admin-form-group">
+              <label for="set-store-name" class="admin-form-label">Nombre del Establecimiento *</label>
+              <input type="text" id="set-store-name" name="store_name" required class="admin-form-input" placeholder="Mucadele Licores">
+            </div>
+            <div class="admin-form-group">
+              <label for="set-store-address" class="admin-form-label">Dirección del Local *</label>
+              <input type="text" id="set-store-address" name="store_address" required class="admin-form-input" placeholder="Calle 11 # 24-36, Comuna 3, Santa Marta">
+            </div>
+            <div class="form-row-2col">
+              <div class="admin-form-group">
+                <label for="set-store-phone" class="admin-form-label">WhatsApp Principal *</label>
+                <input type="tel" id="set-store-phone" name="store_phone" inputmode="tel" required class="admin-form-input" placeholder="+573015153867">
+              </div>
+              <div class="admin-form-group">
+                <label for="set-nequi" class="admin-form-label">Número Nequi</label>
+                <input type="tel" id="set-nequi" name="nequi_number" inputmode="tel" class="admin-form-input" placeholder="301 515 3867">
+              </div>
+            </div>
+            <div class="form-row-2col">
+              <div class="admin-form-group">
+                <label for="set-daviplata" class="admin-form-label">Número Daviplata</label>
+                <input type="tel" id="set-daviplata" name="daviplata_number" inputmode="tel" class="admin-form-input" placeholder="301 515 3867">
+              </div>
+              <div class="admin-form-group">
+                <label for="set-bank-info" class="admin-form-label">Cuenta Bancaria (Opcional)</label>
+                <input type="text" id="set-bank-info" name="bank_account_info" class="admin-form-input" placeholder="Ej. Bancolombia Ahorros 000-000000-00">
+              </div>
+            </div>
+
+            <fieldset style="border:1px solid var(--border);border-radius:10px;padding:0.85rem;margin:0.4rem 0;display:grid;gap:0.6rem;">
+              <legend style="font-size:0.8rem;font-weight:800;padding:0 0.4rem;color:var(--muted);">REGLAS OPERATIVAS Y FORMALIZACIÓN</legend>
+              <label class="admin-checkbox-row" style="margin:0;">
+                <input type="checkbox" id="set-require-shift" name="require_open_shift" checked class="admin-checkbox-input">
+                Exigir apertura de turno de caja antes de vender en el POS
+              </label>
+              <label class="admin-checkbox-row" style="margin:0;">
+                <input type="checkbox" id="set-shipday-enabled" name="shipday_enabled" checked class="admin-checkbox-input">
+                Despacho GPS con Shipday activo (solo para ventas a domicilio)
+              </label>
+              <label class="admin-checkbox-row" style="margin:0;">
+                <input type="checkbox" id="set-dian-enabled" name="dian_enabled" class="admin-checkbox-input">
+                Habilitar botón de Factura Electrónica DIAN en Caja POS (Activar en 2027)
+              </label>
+            </fieldset>
+
+            <button type="submit" id="btn-save-store-settings" class="pos-charge-btn btn-form-submit">
+              💾 Guardar Configuración del Negocio
+            </button>
+          </form>
+        </div>
+
+        <!-- Bloque C: Gestión de Cajeros y Usuarios POS -->
+        <div>
+          <div class="admin-form-card" style="margin-bottom:1rem;">
+            <h3 class="admin-section-subtitle">👤 Crear Cajero o Usuario Operativo</h3>
+            <p class="admin-section-desc">
+              Los usuarios con rol <strong>Vendedor / Cajero</strong> solo acceden a Caja POS y Clientes (no pueden editar inventario ni aplicar descuentos).
+            </p>
+            <form id="create-user-form" action="/api/admin/users" method="POST" class="admin-form">
+              <div class="form-row-2col">
+                <div class="admin-form-group">
+                  <label for="new-user-name" class="admin-form-label">Nombre de Usuario *</label>
+                  <input type="text" id="new-user-name" name="username" required minlength="3" autocomplete="off" placeholder="Ej. Luis Jose" class="admin-form-input">
+                </div>
+                <div class="admin-form-group">
+                  <label for="new-user-role" class="admin-form-label">Rol de Acceso *</label>
+                  <select id="new-user-role" name="role" class="admin-form-select">
+                    <option value="vendedor">Vendedor / Cajero POS (Solo Ventas)</option>
+                    <option value="admin">Administrador Total</option>
+                  </select>
+                </div>
+              </div>
+              <div class="admin-form-group">
+                <label for="new-user-pass" class="admin-form-label">Contraseña (mínimo 8 caracteres) *</label>
+                <input type="password" id="new-user-pass" name="password" required minlength="8" autocomplete="new-password" placeholder="Mínimo 8 caracteres" class="admin-form-input">
+              </div>
+              <button type="submit" id="btn-create-user" class="pos-charge-btn btn-form-submit">
+                + Crear Usuario
+              </button>
+            </form>
+          </div>
+
+          <div class="admin-section-header">
+            <h3 class="admin-section-subtitle" style="margin:0;">Usuarios Registrados</h3>
+            <button type="button" id="btn-refresh-users" class="btn-outline" style="padding:4px 10px;font-size:0.82rem;">Actualizar</button>
+          </div>
+          <div id="admin-users-list" class="admin-grid-list" style="margin-top:0.65rem;"></div>
+        </div>
       </div>
     </section>
   </main>
@@ -696,6 +848,6 @@
       });
     });
   </script>
-  <script type="module" src="/admin.js?v=20261114v2"></script>
+  <script type="module" src="/admin.js?v=20261218v1"></script>
 </body>
 </html>

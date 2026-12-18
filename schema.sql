@@ -78,8 +78,9 @@ CREATE TABLE IF NOT EXISTS orders (
   payment_status TEXT DEFAULT 'paid', -- 'paid' | 'pending' | 'cancelled'
   payment_details TEXT, -- JSON con desglose de combinado, referencias de transferencia, etc.
   customer_doc TEXT, -- Cédula o NIT para cuentas por cobrar
-  order_state TEXT DEFAULT 'CREATED', -- 'CREATED' | 'ASSIGNED' | 'READY_TO_PICKUP' | 'ORDER_PICKED_UP' | 'ORDER_DELIVERED'
-  delivered_at TIMESTAMP
+  order_state TEXT DEFAULT 'CREATED', -- 'CREATED' | 'COMPLETED_AT_COUNTER' | 'READY_TO_PICKUP' | 'PENDING_DISPATCH' | 'ASSIGNED' | 'ORDER_PICKED_UP' | 'ORDER_DELIVERED'
+  delivered_at TIMESTAMP,
+  shift_id INTEGER
 );
 
 -- 6. Tabla de Control de Rate Limiting y Mitigación de Fuerza Bruta
@@ -130,6 +131,7 @@ CREATE TABLE IF NOT EXISTS cash_movements (
 );
 
 CREATE INDEX IF NOT EXISTS idx_cash_shifts_status ON cash_shifts(status, opened_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_single_open_shift ON cash_shifts(status) WHERE status = 'open';
 CREATE INDEX IF NOT EXISTS idx_cash_movements_shift ON cash_movements(shift_id);
 
 -- 8. Entidad Formal de Clientes Fiscales y Cartera
@@ -213,3 +215,30 @@ CREATE TABLE IF NOT EXISTS dian_invoices (
 CREATE INDEX IF NOT EXISTS idx_dian_invoices_order ON dian_invoices (order_number);
 CREATE INDEX IF NOT EXISTS idx_dian_invoices_cufe ON dian_invoices (cufe);
 CREATE INDEX IF NOT EXISTS idx_dian_invoices_created ON dian_invoices (created_at DESC);
+
+-- 10. Usuarios Operativos y Roles (Admin / Vendedor POS)
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  username TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('admin','vendedor')),
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  created_by TEXT,
+  last_login_at TEXT
+);
+
+-- 11. Configuración Operativa del Establecimiento (Preparación Multi-Tenant y Modo DIAN 2027)
+CREATE TABLE IF NOT EXISTS store_settings (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  store_name TEXT NOT NULL DEFAULT 'Mucadele Licores',
+  store_address TEXT NOT NULL DEFAULT 'Calle 11 # 24-36, Comuna 3, Santa Marta',
+  store_phone TEXT NOT NULL DEFAULT '+573015153867',
+  nequi_number TEXT DEFAULT '301 515 3867',
+  daviplata_number TEXT DEFAULT '301 515 3867',
+  bank_account_info TEXT DEFAULT '',
+  dian_enabled INTEGER NOT NULL DEFAULT 0, -- 0 = Operación interna / Recibo POS (2026), 1 = Facturación DIAN activa (2027)
+  shipday_enabled INTEGER NOT NULL DEFAULT 1,
+  require_open_shift INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+);

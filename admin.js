@@ -50,9 +50,10 @@ function getAuthHeaders() {
 // --- Navegación de Pestañas ---
 document.querySelectorAll('.admin-tab-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
-    document.querySelectorAll('.admin-tab-btn').forEach((b) => b.setAttribute('aria-selected', 'false'));
-    btn.setAttribute('aria-selected', 'true');
     const tab = btn.getAttribute('data-tab');
+    if (!tab) return;
+    document.querySelectorAll('.admin-tab-btn[data-tab]').forEach((b) => b.setAttribute('aria-selected', 'false'));
+    btn.setAttribute('aria-selected', 'true');
     document.getElementById('tab-inventory').hidden = tab !== 'inventory';
     document.getElementById('tab-suppliers').hidden = tab !== 'suppliers';
     document.getElementById('tab-carriers').hidden = tab !== 'carriers';
@@ -61,6 +62,11 @@ document.querySelectorAll('.admin-tab-btn').forEach((btn) => {
     if (tabDian) {
       tabDian.hidden = tab !== 'dian';
       if (tab === 'dian') loadDianData();
+    }
+    const tabSettings = document.getElementById('tab-settings');
+    if (tabSettings) {
+      tabSettings.hidden = tab !== 'settings';
+      if (tab === 'settings') loadAdminSettingsAndUsers();
     }
   });
 });
@@ -1569,7 +1575,7 @@ async function applyScannedInvoiceToDatabase() {
   const applyBtn = document.getElementById('apply-invoice-to-d1-btn');
   if (applyBtn) {
     applyBtn.disabled = true;
-    applyBtn.textContent = '⏳ Causando en Cloudflare D1...';
+    applyBtn.textContent = '⏳ Ingresando al inventario...';
   }
 
   try {
@@ -1598,7 +1604,7 @@ async function applyScannedInvoiceToDatabase() {
   } finally {
     if (applyBtn) {
       applyBtn.disabled = false;
-      applyBtn.textContent = '📥 Confirmar e Ingresar a Inventario Real (Cloudflare D1)';
+      applyBtn.textContent = '📥 Confirmar e Ingresar al Inventario';
     }
   }
 }
@@ -1621,11 +1627,17 @@ function resetInvoiceScanner() {
   if (previewPlaceholder) previewPlaceholder.hidden = false;
 }
 
+let settingsModuleInitialized = false;
+
 function bootAdminExtensions() {
   initInvoiceScanner();
   if (!dianModuleInitialized) {
     dianModuleInitialized = true;
     initDianModule();
+  }
+  if (!settingsModuleInitialized) {
+    settingsModuleInitialized = true;
+    initSettingsUsersAlegraModule();
   }
 }
 
@@ -1831,6 +1843,273 @@ function initDianModule() {
     btnRefresh.addEventListener('click', () => {
       loadDianInvoices();
       showToast('Facturas DIAN actualizadas');
+    });
+  }
+}
+
+// ============================================================================
+// SECCIÓN 7: CONFIGURACIÓN DEL NEGOCIO, CAJEROS Y CORTE ALEGRA POS
+// ============================================================================
+
+async function loadAdminSettingsAndUsers() {
+  await Promise.all([loadAdminStoreSettings(), loadAdminUsersList()]);
+}
+
+async function loadAdminStoreSettings() {
+  try {
+    const res = await fetch('/api/settings', { credentials: 'same-origin' });
+    const data = await res.json();
+    if (!data.ok || !data.settings) return;
+    const s = data.settings;
+    const setVal = (id, v) => {
+      const el = document.getElementById(id);
+      if (el) el.value = v ?? '';
+    };
+    const setChk = (id, v) => {
+      const el = document.getElementById(id);
+      if (el) el.checked = Boolean(Number(v));
+    };
+    setVal('set-store-name', s.store_name || 'Mucadele Licores');
+    setVal('set-store-address', s.store_address || '');
+    setVal('set-store-phone', s.store_phone || '');
+    setVal('set-nequi', s.nequi_number || '');
+    setVal('set-daviplata', s.daviplata_number || '');
+    setVal('set-bank-info', s.bank_account_info || '');
+    setChk('set-require-shift', s.require_open_shift ?? 1);
+    setChk('set-shipday-enabled', s.shipday_enabled ?? 1);
+    setChk('set-dian-enabled', s.dian_enabled ?? 0);
+  } catch (err) {
+    console.error('Error cargando store_settings:', err);
+  }
+}
+
+async function loadAdminUsersList() {
+  const container = document.getElementById('admin-users-list');
+  if (!container) return;
+  try {
+    const res = await fetch('/api/admin/users', { credentials: 'same-origin' });
+    const data = await res.json();
+    if (!data.ok) {
+      container.innerHTML = `<p style="color:var(--danger);font-size:0.88rem;">${escapeHTML(data.error || 'Error cargando usuarios')}</p>`;
+      return;
+    }
+    const list = data.users || [];
+    if (list.length === 0) {
+      container.innerHTML = `<p style="color:var(--muted);font-size:0.88rem;">No hay usuarios adicionales creados (activos por defecto: superadmin y cajero).</p>`;
+      return;
+    }
+    container.innerHTML = list
+      .map((u) => {
+        const isActive = Number(u.active) === 1;
+        return `
+        <div style="border:1px solid var(--border);border-radius:10px;padding:0.75rem 0.9rem;display:flex;justify-content:space-between;align-items:center;gap:0.75rem;flex-wrap:wrap;background:${isActive ? '#FFF' : 'var(--surface)'};">
+          <div>
+            <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
+              <strong>${escapeHTML(u.username)}</strong>
+              <span class="pos-badge" style="font-size:0.7rem;background:${u.role === 'admin' ? '#111' : '#034d27'};color:#FFF;">
+                ${u.role === 'admin' ? 'ADMIN' : 'VENDEDOR POS'}
+              </span>
+              <span class="pos-badge" style="font-size:0.7rem;background:${isActive ? '#DCFCE7' : '#FEE2E2'};color:${isActive ? '#166534' : '#991B1B'};">
+                ${isActive ? 'ACTIVO' : 'INACTIVO'}
+              </span>
+            </div>
+            <div style="font-size:0.78rem;color:var(--muted);margin-top:0.2rem;">
+              Último ingreso: ${u.last_login_at ? escapeHTML(u.last_login_at) : 'Sin registro reciente'}
+            </div>
+          </div>
+          <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
+            <button type="button" class="btn-outline btn-user-reset-pass" data-user-id="${escapeHTML(u.id)}" data-username="${escapeHTML(u.username)}" style="font-size:0.78rem;padding:4px 10px;">
+              Cambiar Clave
+            </button>
+            <button type="button" class="btn-outline btn-user-toggle" data-user-id="${escapeHTML(u.id)}" data-next-active="${isActive ? '0' : '1'}" style="font-size:0.78rem;padding:4px 10px;border-color:${isActive ? 'var(--danger)' : 'var(--action)'};color:${isActive ? 'var(--danger)' : 'var(--action)'};">
+              ${isActive ? 'Desactivar' : 'Activar'}
+            </button>
+          </div>
+        </div>
+      `;
+      })
+      .join('');
+  } catch (err) {
+    container.innerHTML = `<p style="color:var(--danger);font-size:0.88rem;">Error de red consultando usuarios.</p>`;
+  }
+}
+
+function initSettingsUsersAlegraModule() {
+  const storeForm = document.getElementById('store-settings-form');
+  if (storeForm) {
+    storeForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById('btn-save-store-settings');
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Guardando...';
+      }
+      try {
+        const payload = {
+          store_name: document.getElementById('set-store-name')?.value.trim() || 'Mucadele Licores',
+          store_address: document.getElementById('set-store-address')?.value.trim() || '',
+          store_phone: document.getElementById('set-store-phone')?.value.trim() || '',
+          nequi_number: document.getElementById('set-nequi')?.value.trim() || '',
+          daviplata_number: document.getElementById('set-daviplata')?.value.trim() || '',
+          bank_account_info: document.getElementById('set-bank-info')?.value.trim() || '',
+          require_open_shift: document.getElementById('set-require-shift')?.checked ? 1 : 0,
+          shipday_enabled: document.getElementById('set-shipday-enabled')?.checked ? 1 : 0,
+          dian_enabled: document.getElementById('set-dian-enabled')?.checked ? 1 : 0,
+        };
+        const res = await fetch('/api/admin/settings', {
+          method: 'POST',
+          headers: getAuthHeaders(),
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || 'No se pudo guardar');
+        showToast('Configuración del negocio actualizada');
+      } catch (err) {
+        alert('Error guardando configuración: ' + err.message);
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = '💾 Guardar Configuración del Negocio';
+        }
+      }
+    });
+  }
+
+  const createUserForm = document.getElementById('create-user-form');
+  if (createUserForm) {
+    createUserForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById('btn-create-user');
+      const username = document.getElementById('new-user-name')?.value.trim() || '';
+      const role = document.getElementById('new-user-role')?.value || 'vendedor';
+      const password = document.getElementById('new-user-pass')?.value.trim() || '';
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Creando usuario...';
+      }
+      try {
+        const res = await fetch('/api/admin/users', {
+          method: 'POST',
+          headers: getAuthHeaders(),
+          body: JSON.stringify({ username, role, password }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || 'No se pudo crear usuario');
+        createUserForm.reset();
+        showToast(`Usuario ${username} creado correctamente`);
+        await loadAdminUsersList();
+      } catch (err) {
+        alert('Error: ' + err.message);
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = '+ Crear Usuario';
+        }
+      }
+    });
+  }
+
+  document.getElementById('btn-refresh-users')?.addEventListener('click', loadAdminUsersList);
+
+  document.getElementById('admin-users-list')?.addEventListener('click', async (e) => {
+    const toggleBtn = e.target.closest('.btn-user-toggle');
+    if (toggleBtn) {
+      const id = toggleBtn.getAttribute('data-user-id');
+      const nextActive = Number(toggleBtn.getAttribute('data-next-active'));
+      toggleBtn.disabled = true;
+      try {
+        const res = await fetch('/api/admin/users', {
+          method: 'PATCH',
+          headers: getAuthHeaders(),
+          body: JSON.stringify({ id, active: nextActive }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || 'Error');
+        showToast('Estado de usuario actualizado');
+        await loadAdminUsersList();
+      } catch (err) {
+        alert('Error: ' + err.message);
+        toggleBtn.disabled = false;
+      }
+      return;
+    }
+
+    const passBtn = e.target.closest('.btn-user-reset-pass');
+    if (passBtn) {
+      const id = passBtn.getAttribute('data-user-id');
+      const uname = passBtn.getAttribute('data-username');
+      const newPass = prompt(`Ingrese la nueva contraseña para "${uname}" (mínimo 8 caracteres):`);
+      if (!newPass) return;
+      if (newPass.trim().length < 8) {
+        alert('La contraseña debe tener al menos 8 caracteres.');
+        return;
+      }
+      try {
+        const res = await fetch('/api/admin/users', {
+          method: 'PATCH',
+          headers: getAuthHeaders(),
+          body: JSON.stringify({ id, password: newPass.trim() }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || 'Error');
+        showToast(`Contraseña de ${uname} actualizada`);
+      } catch (err) {
+        alert('Error: ' + err.message);
+      }
+    }
+  });
+
+  const alegraForm = document.getElementById('alegra-sync-form');
+  if (alegraForm) {
+    alegraForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById('btn-run-alegra-sync');
+      const statusEl = document.getElementById('alegra-sync-status');
+      const alegra_email = document.getElementById('alegra-sync-email')?.value.trim() || '';
+      const alegra_token = document.getElementById('alegra-sync-token')?.value.trim() || '';
+      const sync_products = Boolean(document.getElementById('alegra-sync-products')?.checked);
+      const sync_customers = Boolean(document.getElementById('alegra-sync-customers')?.checked);
+      const sync_suppliers = Boolean(document.getElementById('alegra-sync-suppliers')?.checked);
+
+      if (!confirm('¿Ejecutar sincronización en vivo con Alegra ahora? Esto actualizará existencias, precios y saldos de cartera actuales.')) {
+        return;
+      }
+
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = '⏳ Sincronizando catálogo y cartera desde Alegra...';
+      }
+      if (statusEl) {
+        statusEl.style.color = '#1E3A8A';
+        statusEl.textContent = 'Conectando con Alegra API... (puede tardar 10–25 segundos)';
+      }
+
+      try {
+        const res = await fetch('/api/admin/alegra/sync', {
+          method: 'POST',
+          headers: getAuthHeaders(),
+          body: JSON.stringify({ alegra_email, alegra_token, sync_products, sync_customers, sync_suppliers }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || 'Error en sincronización Alegra');
+        if (statusEl) {
+          statusEl.style.color = '#166534';
+          statusEl.textContent = `✓ ${data.message}`;
+        }
+        showToast('Corte Alegra sincronizado con éxito');
+        await Promise.all([loadProducts(), loadSuppliersAndPOs()]);
+      } catch (err) {
+        if (statusEl) {
+          statusEl.style.color = 'var(--danger)';
+          statusEl.textContent = `✕ Error: ${err.message}`;
+        }
+        alert('No se pudo sincronizar con Alegra: ' + err.message);
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = '🔄 Ejecutar Sincronización con Alegra Ahora';
+        }
+      }
     });
   }
 }
