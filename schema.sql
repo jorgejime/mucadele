@@ -28,6 +28,9 @@ CREATE TABLE IF NOT EXISTS products (
   supplier_id INTEGER,
   active INTEGER DEFAULT 1,
   sort_order INTEGER DEFAULT 100,
+  barcode TEXT DEFAULT '',
+  cost_price REAL DEFAULT 0,
+  kit_items_json TEXT DEFAULT '',
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE SET NULL
 );
@@ -80,7 +83,9 @@ CREATE TABLE IF NOT EXISTS orders (
   customer_doc TEXT, -- Cédula o NIT para cuentas por cobrar
   order_state TEXT DEFAULT 'CREATED', -- 'CREATED' | 'COMPLETED_AT_COUNTER' | 'READY_TO_PICKUP' | 'PENDING_DISPATCH' | 'ASSIGNED' | 'ORDER_PICKED_UP' | 'ORDER_DELIVERED'
   delivered_at TIMESTAMP,
-  shift_id INTEGER
+  shift_id INTEGER,
+  driver_cash_status TEXT DEFAULT 'na', -- 'na' | 'pending_driver' | 'settled_to_box'
+  driver_settled_at TEXT
 );
 
 -- 6. Tabla de Control de Rate Limiting y Mitigación de Fuerza Bruta
@@ -94,6 +99,7 @@ CREATE TABLE IF NOT EXISTS rate_limits (
 -- Índices de Rendimiento y Búsqueda Rápida
 CREATE INDEX IF NOT EXISTS idx_products_active ON products(active, sort_order);
 CREATE INDEX IF NOT EXISTS idx_products_stock ON products(stock, min_stock);
+CREATE INDEX IF NOT EXISTS idx_products_barcode ON products(barcode);
 CREATE INDEX IF NOT EXISTS idx_orders_created ON orders(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_purchase_orders_status ON purchase_orders(status);
 CREATE INDEX IF NOT EXISTS idx_rate_limits_blocked ON rate_limits(blocked_until);
@@ -242,3 +248,21 @@ CREATE TABLE IF NOT EXISTS store_settings (
   require_open_shift INTEGER NOT NULL DEFAULT 1,
   updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
+
+-- 12. Kardex Auditable de Movimientos de Inventario
+CREATE TABLE IF NOT EXISTS inventory_movements (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  product_id TEXT NOT NULL,
+  product_name TEXT NOT NULL,
+  movement_type TEXT NOT NULL, -- 'venta' | 'combo_componente' | 'compra_ia' | 'recepcion_oc' | 'ajuste_manual'
+  quantity_delta INTEGER NOT NULL,
+  previous_stock INTEGER DEFAULT 0,
+  new_stock INTEGER DEFAULT 0,
+  unit_cost REAL DEFAULT 0,
+  reference TEXT DEFAULT '',
+  created_by TEXT DEFAULT 'sistema',
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_inv_movements_prod ON inventory_movements(product_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_inv_movements_date ON inventory_movements(id DESC);

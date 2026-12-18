@@ -101,6 +101,8 @@ function updateInventoryKPIs() {
 
 function getCategoryLabel(cat) {
   switch (cat) {
+    case 'combos':
+      return 'Combos y Six-Packs';
     case 'whisky':
       return 'Whisky';
     case 'aguardiente-ron':
@@ -134,6 +136,7 @@ function renderProductsTable() {
       !q ||
       p.name.toLowerCase().includes(q) ||
       p.id.toLowerCase().includes(q) ||
+      String(p.barcode || '').toLowerCase().includes(q) ||
       String(p.supplier_name || '').toLowerCase().includes(q);
     return matchCat && matchQ;
   });
@@ -148,16 +151,36 @@ function renderProductsTable() {
       const stock = Number(p.stock ?? 0);
       const minStock = Number(p.min_stock ?? 6);
       const reorderQty = Number(p.reorder_qty ?? 12);
-      const needsReorder = stock <= minStock;
+      const costPrice = Math.max(0, Number(p.cost_price ?? 0));
+      const salePrice = Math.max(0, Number(p.price ?? 0));
+      const profitUnit = salePrice - costPrice;
+      const marginPct = salePrice > 0 && costPrice > 0 ? Math.round((profitUnit / salePrice) * 100) : null;
+      const isKit = Boolean(p.is_kit && Array.isArray(p.kit_items) && p.kit_items.length > 0);
+      const needsReorder = !isKit && stock <= minStock;
 
-      let statusBadge = `<span class="status-pill ok">En Stock (${stock})</span>`;
+      let statusBadge = `<span class="status-pill ok">${isKit ? `Combo Disp. (${stock})` : `En Stock (${stock})`}</span>`;
       if (!p.active) {
         statusBadge = `<span class="status-pill out">Oculto en Tienda</span>`;
       } else if (stock <= 0) {
-        statusBadge = `<span class="status-pill out">AGOTADO (0 / Mín: ${minStock})</span>`;
+        statusBadge = `<span class="status-pill out">${isKit ? 'SIN COMPONENTES (0)' : `AGOTADO (0 / Mín: ${minStock})`}</span>`;
       } else if (needsReorder) {
         statusBadge = `<span class="status-pill warn">⚠️ Stock Mínimo (${stock} ≤ ${minStock})</span>`;
       }
+
+      const kitSummary = isKit
+        ? `<div style="font-size:0.75rem;color:#1D4ED8;font-weight:700;margin-top:0.15rem;">🧩 Kit: ${p.kit_items
+            .map((k) => `${escapeHTML(k.qty)}x ${escapeHTML(k.name)}`)
+            .join(' + ')}</div>`
+        : '';
+      const barcodeBadge = p.barcode
+        ? `<span style="font-family:monospace;font-size:0.74rem;background:var(--surface);border:1px solid var(--border);padding:1px 5px;border-radius:4px;margin-left:0.35rem;">EAN: ${escapeHTML(p.barcode)}</span>`
+        : '';
+      const costMarginLine =
+        costPrice > 0
+          ? `<div style="font-size:0.75rem;color:${profitUnit >= 0 ? '#15803D' : '#DC2626'};font-weight:700;margin-top:0.25rem;font-variant-numeric:tabular-nums;">
+               Costo: ${formatCOP(costPrice)} · Margen: ${marginPct}% (${profitUnit >= 0 ? '+' : ''}${formatCOP(profitUnit)})
+             </div>`
+          : `<div style="font-size:0.74rem;color:var(--muted);margin-top:0.2rem;">Costo sin definir (Editar para ver margen)</div>`;
 
       return `
         <tr data-row-id="${escapeHTML(p.id)}">
@@ -165,10 +188,11 @@ function renderProductsTable() {
             <div style="display:flex;align-items:center;gap:0.75rem;">
               <img src="${sanitizeUrl(p.imageUrl)}" alt="${escapeHTML(p.name)}" style="width:44px;height:44px;object-fit:contain;border-radius:8px;border:1px solid var(--border);background:#fff;padding:2px;">
               <div>
-                <div style="font-weight:800;color:var(--text);">${escapeHTML(p.name)}</div>
+                <div style="font-weight:800;color:var(--text);">${escapeHTML(p.name)}${barcodeBadge}</div>
                 <div style="font-size:0.79rem;color:var(--muted);">
                   ${escapeHTML(p.presentation)} · <strong>${escapeHTML(getCategoryLabel(p.category))}</strong>
                 </div>
+                ${kitSummary}
                 <div style="font-size:0.78rem;color:var(--action);font-weight:700;margin-top:0.1rem;">
                   🏭 ${escapeHTML(p.supplier_name || 'Sin proveedor')}
                 </div>
@@ -188,22 +212,28 @@ function renderProductsTable() {
               >
               <button type="button" class="stock-btn" data-save-price="${escapeHTML(p.id)}" title="Guardar nuevo precio">💾</button>
             </div>
+            ${costMarginLine}
           </td>
           <td>
-            <div class="stock-control">
-              <button type="button" class="stock-btn" data-stock-step="${escapeHTML(p.id)}" data-delta="-1" title="Restar 1">−1</button>
-              <input
-                type="number"
-                class="stock-input"
-                data-stock-input="${escapeHTML(p.id)}"
-                value="${stock}"
-                min="0"
-                aria-label="Stock de ${escapeHTML(p.name)}"
-              >
-              <button type="button" class="stock-btn" data-stock-step="${escapeHTML(p.id)}" data-delta="1" title="Sumar 1">+1</button>
-              <button type="button" class="stock-btn" data-stock-step="${escapeHTML(p.id)}" data-delta="6" title="Sumar Six-Pack (+6)">+6</button>
-              <button type="button" class="stock-btn" data-stock-step="${escapeHTML(p.id)}" data-delta="12" title="Sumar Caja (+12)">+12</button>
-            </div>
+            ${
+              isKit
+                ? `<div style="font-size:0.82rem;font-weight:700;color:#1E3A8A;">${stock} combos armables</div>
+                   <div style="font-size:0.74rem;color:var(--muted);">Calculado por stock de unidades base</div>`
+                : `<div class="stock-control">
+                     <button type="button" class="stock-btn" data-stock-step="${escapeHTML(p.id)}" data-delta="-1" title="Restar 1">−1</button>
+                     <input
+                       type="number"
+                       class="stock-input"
+                       data-stock-input="${escapeHTML(p.id)}"
+                       value="${stock}"
+                       min="0"
+                       aria-label="Stock de ${escapeHTML(p.name)}"
+                     >
+                     <button type="button" class="stock-btn" data-stock-step="${escapeHTML(p.id)}" data-delta="1" title="Sumar 1">+1</button>
+                     <button type="button" class="stock-btn" data-stock-step="${escapeHTML(p.id)}" data-delta="6" title="Sumar Six-Pack (+6)">+6</button>
+                     <button type="button" class="stock-btn" data-stock-step="${escapeHTML(p.id)}" data-delta="12" title="Sumar Caja (+12)">+12</button>
+                   </div>`
+            }
           </td>
           <td>
             <div style="display:flex;align-items:center;gap:0.35rem;flex-wrap:wrap;">
@@ -422,9 +452,60 @@ productsTbody.addEventListener('change', async (event) => {
 searchInput.addEventListener('input', renderProductsTable);
 catFilter.addEventListener('change', renderProductsTable);
 
-// --- Modal Crear / Editar Producto ---
+// --- Modal Crear / Editar Producto (con Costo, Código de Barras y Receta de Combo/Kit) ---
+let editingKitItems = [];
+
+function updateModalMarginPreview() {
+  const price = Number(document.getElementById('prod-price')?.value || 0);
+  const cost = Number(document.getElementById('prod-cost')?.value || 0);
+  const preview = document.getElementById('prod-margin-preview');
+  if (!preview) return;
+  if (price > 0 && cost > 0) {
+    const gain = price - cost;
+    const pct = Math.round((gain / price) * 100);
+    preview.style.color = gain >= 0 ? 'var(--action)' : 'var(--danger)';
+    preview.textContent = `Utilidad por unidad: ${gain >= 0 ? '+' : ''}${formatCOP(gain)} (${pct}% margen bruto)`;
+  } else {
+    preview.textContent = '';
+  }
+}
+
+function renderKitDatalistOptions() {
+  const dl = document.getElementById('kit-products-datalist');
+  if (!dl) return;
+  dl.innerHTML = products
+    .filter((p) => !p.is_kit)
+    .map((p) => `<option value="${escapeHTML(p.id)}">${escapeHTML(p.name)} (Stock: ${p.stock})</option>`)
+    .join('');
+}
+
+function renderEditingKitItems() {
+  const listEl = document.getElementById('kit-components-list');
+  const stockField = document.getElementById('prod-stock');
+  if (!listEl) return;
+  if (stockField) {
+    stockField.disabled = editingKitItems.length > 0;
+    stockField.title = editingKitItems.length > 0 ? 'El stock de un combo se calcula automáticamente según sus componentes' : '';
+  }
+  if (editingKitItems.length === 0) {
+    listEl.innerHTML = `<span style="font-size:0.78rem;color:#64748B;">Producto individual (sin componentes de combo).</span>`;
+    return;
+  }
+  listEl.innerHTML = editingKitItems
+    .map(
+      (k, idx) => `
+      <div style="background:#FFF;border:1px solid #BFDBFE;border-radius:8px;padding:0.4rem 0.65rem;display:flex;justify-content:space-between;align-items:center;font-size:0.84rem;">
+        <span><strong>${escapeHTML(k.qty)}x</strong> ${escapeHTML(k.name)} <small style="color:var(--muted);">(${escapeHTML(k.product_id)})</small></span>
+        <button type="button" data-remove-kit-idx="${idx}" style="background:none;border:none;color:var(--danger);font-weight:800;cursor:pointer;">✕</button>
+      </div>
+    `
+    )
+    .join('');
+}
+
 function openProductModal(prod = null) {
   renderSupplierSelectOptions();
+  renderKitDatalistOptions();
   document.getElementById('product-dialog-title').textContent = prod
     ? `Editar: ${prod.name}`
     : 'Crear Nuevo Producto';
@@ -432,15 +513,62 @@ function openProductModal(prod = null) {
   document.getElementById('prod-name').value = prod ? prod.name : '';
   document.getElementById('prod-presentation').value = prod ? prod.presentation : '750 ml';
   document.getElementById('prod-category').value = prod ? prod.category : 'whisky';
+  document.getElementById('prod-barcode').value = prod ? prod.barcode || '' : '';
+  document.getElementById('prod-cost').value = prod && Number(prod.cost_price) > 0 ? prod.cost_price : '';
   document.getElementById('prod-price').value = prod ? prod.price : '';
-  document.getElementById('prod-stock').value = prod ? prod.stock : 24;
+  document.getElementById('prod-stock').value = prod ? Number(prod.raw_stock ?? prod.stock ?? 0) : 24;
   document.getElementById('prod-supplier').value = prod && prod.supplier_id ? String(prod.supplier_id) : '';
   document.getElementById('prod-min-stock').value = prod ? Number(prod.min_stock ?? 6) : 6;
   document.getElementById('prod-reorder-qty').value = prod ? Number(prod.reorder_qty ?? 12) : 12;
   document.getElementById('prod-image').value = prod ? prod.imageUrl : '';
   document.getElementById('prod-active').checked = prod ? Boolean(prod.active) : true;
+  editingKitItems = prod && Array.isArray(prod.kit_items) ? prod.kit_items.map((x) => ({ ...x })) : [];
+  renderEditingKitItems();
+  updateModalMarginPreview();
   productDialog.showModal();
 }
+
+document.getElementById('prod-price')?.addEventListener('input', updateModalMarginPreview);
+document.getElementById('prod-cost')?.addEventListener('input', updateModalMarginPreview);
+
+document.getElementById('btn-add-kit-component')?.addEventListener('click', () => {
+  const inp = document.getElementById('kit-component-input');
+  const qtyInp = document.getElementById('kit-component-qty');
+  const raw = (inp?.value || '').trim();
+  const qty = Math.max(1, Math.round(Number(qtyInp?.value) || 1));
+  if (!raw) return;
+
+  const found =
+    products.find((p) => p.id === raw) ||
+    products.find((p) => p.name.toLowerCase() === raw.toLowerCase()) ||
+    products.find((p) => p.name.toLowerCase().includes(raw.toLowerCase()) && !p.is_kit);
+
+  if (!found) {
+    alert('Selecciona un producto válido del catálogo para agregarlo a la receta.');
+    return;
+  }
+  const currentId = document.getElementById('prod-id')?.value.trim();
+  if (currentId && found.id === currentId) {
+    alert('Un producto no puede ser componente de sí mismo.');
+    return;
+  }
+  const existing = editingKitItems.find((k) => k.product_id === found.id);
+  if (existing) {
+    existing.qty += qty;
+  } else {
+    editingKitItems.push({ product_id: found.id, name: found.name, qty });
+  }
+  if (inp) inp.value = '';
+  renderEditingKitItems();
+});
+
+document.getElementById('kit-components-list')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-remove-kit-idx]');
+  if (!btn) return;
+  const idx = Number(btn.getAttribute('data-remove-kit-idx'));
+  editingKitItems.splice(idx, 1);
+  renderEditingKitItems();
+});
 
 document.getElementById('open-new-product-btn').addEventListener('click', () => openProductModal(null));
 document.getElementById('close-product-dialog').addEventListener('click', () => productDialog.close());
@@ -464,8 +592,11 @@ productForm.addEventListener('submit', async (event) => {
       name: document.getElementById('prod-name').value.trim(),
       presentation: document.getElementById('prod-presentation').value.trim(),
       category: document.getElementById('prod-category').value,
+      barcode: document.getElementById('prod-barcode')?.value.trim() || '',
+      cost_price: Number(document.getElementById('prod-cost')?.value || 0),
+      kit_items: editingKitItems,
       price: Number(document.getElementById('prod-price').value),
-      stock: Number(document.getElementById('prod-stock').value),
+      stock: editingKitItems.length > 0 ? 0 : Number(document.getElementById('prod-stock').value),
       supplier_id: supplierVal ? Number(supplierVal) : null,
       min_stock: Number(document.getElementById('prod-min-stock').value),
       reorder_qty: Number(document.getElementById('prod-reorder-qty').value),
@@ -516,7 +647,7 @@ async function loadSuppliersAndPOs() {
 
 function renderLowStockAlertsBox() {
   if (!lowStockAlertsBox) return;
-  const lowItems = products.filter((p) => Number(p.stock ?? 0) <= Number(p.min_stock ?? 6));
+  const lowItems = products.filter((p) => !p.is_kit && Number(p.stock ?? 0) <= Number(p.min_stock ?? 6));
   if (lowItems.length === 0) {
     lowStockAlertsBox.innerHTML = `
       <div style="background:#DCFCE7;border:1px solid #86EFAC;color:#166534;padding:0.85rem 1rem;border-radius:12px;font-size:0.9rem;font-weight:700;">
@@ -972,7 +1103,7 @@ const adminOrdersList = document.getElementById('admin-orders-list');
 let summaryByMethod = {};
 
 async function loadAdminOrders() {
-  adminOrdersList.innerHTML = `<p style="color:var(--muted);">Consultando órdenes en Cloudflare D1...</p>`;
+  adminOrdersList.innerHTML = `<p style="color:var(--muted);">Consultando historial de ventas...</p>`;
   try {
     const resp = await fetch('/api/order?list=active');
     const data = await resp.json();
@@ -998,12 +1129,27 @@ function renderAdminKPIs() {
   const elCard = document.getElementById('admin-kpi-card');
   const elTransfer = document.getElementById('admin-kpi-transfer');
   const elCredit = document.getElementById('admin-kpi-credit');
+  const elProfit = document.getElementById('admin-kpi-profit');
+
+  // Calcular Utilidad Bruta Real (Ingresos netos sin domicilio - Costo de mercancía vendida COGS)
+  const costMap = new Map(products.map((p) => [p.id, Math.max(0, Number(p.cost_price ?? 0))]));
+  let totalGrossProfit = 0;
+  for (const ord of dbOrders) {
+    const netSaleWithoutDelivery = Math.max(0, Number(ord.total || 0) - Number(ord.delivery_fee || 0));
+    let cogs = 0;
+    for (const it of ord.items || []) {
+      const unitCost = it.unitCost !== undefined ? Number(it.unitCost) : (costMap.get(it.id) || 0);
+      cogs += (Number(it.quantity) || 1) * unitCost;
+    }
+    totalGrossProfit += netSaleWithoutDelivery - cogs;
+  }
 
   if (elTot) elTot.textContent = formatCOP(tot);
   if (elCash) elCash.textContent = formatCOP(cash);
   if (elCard) elCard.textContent = formatCOP(cards);
   if (elTransfer) elTransfer.textContent = formatCOP(transfers);
   if (elCredit) elCredit.textContent = formatCOP(credits);
+  if (elProfit) elProfit.textContent = formatCOP(Math.round(totalGrossProfit));
 }
 
 function getPaymentBadgeHtml(order) {
@@ -1638,7 +1784,72 @@ function bootAdminExtensions() {
   if (!settingsModuleInitialized) {
     settingsModuleInitialized = true;
     initSettingsUsersAlegraModule();
+    initKardexModal();
   }
+}
+
+async function loadKardexMovements(query = '') {
+  const tbody = document.getElementById('kardex-tbody');
+  if (!tbody) return;
+  tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;padding:1.5rem;color:var(--muted);">Consultando Kardex...</td></tr>`;
+  try {
+    const url = query ? `/api/admin/kardex?q=${encodeURIComponent(query)}&limit=100` : '/api/admin/kardex?limit=100';
+    const res = await fetch(url, { credentials: 'same-origin' });
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || 'Error');
+    const movs = data.movements || [];
+    if (movs.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;padding:1.8rem;color:var(--muted);">No hay movimientos registrados aún. Las próximas ventas, combos, facturas IA y ajustes aparecerán aquí automáticamente.</td></tr>`;
+      return;
+    }
+    const typeLabels = {
+      venta: { txt: 'Venta', bg: '#FEE2E2', fg: '#991B1B' },
+      combo_componente: { txt: 'Combo / Kit', bg: '#FEF3C7', fg: '#92400E' },
+      compra_ia: { txt: 'Compra IA', bg: '#DCFCE7', fg: '#166534' },
+      recepcion_oc: { txt: 'Recepción OC', bg: '#DCFCE7', fg: '#166534' },
+      ajuste_manual: { txt: 'Ajuste Admin', bg: '#EFF6FF', fg: '#1E40AF' },
+    };
+    tbody.innerHTML = movs
+      .map((m) => {
+        const badge = typeLabels[m.movement_type] || { txt: m.movement_type, bg: '#F3F4F6', fg: '#374151' };
+        const delta = Number(m.quantity_delta || 0);
+        const sign = delta > 0 ? `+${delta}` : String(delta);
+        return `
+        <tr>
+          <td style="white-space:nowrap;font-size:0.8rem;">${escapeHTML(m.created_at)}</td>
+          <td><strong>${escapeHTML(m.product_name)}</strong></td>
+          <td><span style="background:${badge.bg};color:${badge.fg};padding:2px 8px;border-radius:10px;font-size:0.74rem;font-weight:700;">${escapeHTML(badge.txt)}</span></td>
+          <td style="text-align:center;font-weight:800;color:${delta >= 0 ? 'var(--action)' : 'var(--danger)'};">${sign}</td>
+          <td style="text-align:center;">${m.previous_stock} → <strong>${m.new_stock}</strong></td>
+          <td style="font-size:0.8rem;">${escapeHTML(m.reference)} <span style="color:var(--muted);">(${escapeHTML(m.created_by)})</span></td>
+        </tr>
+      `;
+      })
+      .join('');
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--danger);padding:1.5rem;">Error: ${escapeHTML(err.message)}</td></tr>`;
+  }
+}
+
+function initKardexModal() {
+  const dialog = document.getElementById('kardex-dialog');
+  const openBtn = document.getElementById('open-kardex-btn');
+  const closeBtn = document.getElementById('close-kardex-dialog');
+  const refreshBtn = document.getElementById('btn-refresh-kardex');
+  const searchInp = document.getElementById('kardex-search-input');
+
+  openBtn?.addEventListener('click', () => {
+    dialog?.showModal();
+    loadKardexMovements(searchInp?.value.trim() || '');
+  });
+  closeBtn?.addEventListener('click', () => dialog?.close());
+  refreshBtn?.addEventListener('click', () => loadKardexMovements(searchInp?.value.trim() || ''));
+
+  let timer = null;
+  searchInp?.addEventListener('input', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => loadKardexMovements(searchInp.value.trim()), 250);
+  });
 }
 
 document.addEventListener('DOMContentLoaded', bootAdminExtensions);

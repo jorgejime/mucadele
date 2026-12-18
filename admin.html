@@ -89,24 +89,28 @@
     <section id="tab-inventory" class="admin-card">
       <div class="admin-toolbar">
         <div class="admin-search-group">
-          <input
-            type="search"
-            id="admin-search"
-            class="pos-search admin-search-input"
-            placeholder="Buscar producto por nombre o categoría..."
-          >
-          <select id="admin-cat-filter" class="btn-outline admin-select-filter">
-            <option value="todos">Todas las categorías</option>
-            <option value="whisky">Whisky</option>
-            <option value="aguardiente-ron">Aguardiente y Ron</option>
-            <option value="cervezas">Cervezas y Sixpacks</option>
-            <option value="otros">Tequila, Vodka, Hielo y Pasantes</option>
-          </select>
-        </div>
-        <div class="admin-actions-group">
-          <button type="button" id="open-invoice-scanner-btn" class="btn-admin-action btn-admin-ai">
-            📸 Llenar con Factura IA
-          </button>
+            <input
+              type="search"
+              id="admin-search"
+              class="pos-search admin-search-input"
+              placeholder="Buscar por nombre, código de barras o proveedor..."
+            >
+            <select id="admin-cat-filter" class="btn-outline admin-select-filter">
+              <option value="todos">Todas las categorías</option>
+              <option value="combos">Combos y Six-Packs</option>
+              <option value="whisky">Whisky</option>
+              <option value="aguardiente-ron">Aguardiente y Ron</option>
+              <option value="cervezas">Cervezas y Sixpacks</option>
+              <option value="otros">Tequila, Vodka, Hielo y Pasantes</option>
+            </select>
+          </div>
+          <div class="admin-actions-group">
+            <button type="button" id="open-kardex-btn" class="btn-outline" style="height:42px;font-weight:700;">
+              📜 Kardex Movimientos
+            </button>
+            <button type="button" id="open-invoice-scanner-btn" class="btn-admin-action btn-admin-ai">
+              📸 Llenar con Factura IA
+            </button>
           <button type="button" id="open-new-product-btn" class="btn-admin-action btn-admin-primary">
             + Crear Nuevo Producto
           </button>
@@ -410,6 +414,10 @@
         <div class="kpi-card">
           <span>Cartera Crédito</span>
           <strong id="admin-kpi-credit" style="color:var(--danger);">$0</strong>
+        </div>
+        <div class="kpi-card" style="background:#F0FDF4;border-color:#86EFAC;">
+          <span style="color:#166534;">Utilidad Bruta Real</span>
+          <strong id="admin-kpi-profit" style="color:#15803D;">$0</strong>
         </div>
       </div>
 
@@ -723,8 +731,35 @@
               <option value="whisky">Whisky</option>
               <option value="aguardiente-ron">Aguardiente y Ron</option>
               <option value="cervezas">Cervezas y Sixpacks</option>
+              <option value="combos">Combos y Six-Packs</option>
               <option value="otros">Tequila, Vodka, Hielo y Pasantes</option>
             </select>
+          </div>
+        </div>
+
+        <div class="form-row-2col">
+          <div class="admin-form-group">
+            <label for="prod-barcode" class="admin-form-label">Código de Barras (EAN / Pistola)</label>
+            <input
+              type="text"
+              id="prod-barcode"
+              name="barcode"
+              autocomplete="off"
+              placeholder="Escanee con pistola o digite EAN-13"
+              class="admin-form-input"
+            >
+          </div>
+          <div class="admin-form-group">
+            <label for="prod-cost" class="admin-form-label">Costo Unitario Compra ($ COP)</label>
+            <input
+              type="number"
+              id="prod-cost"
+              name="cost_price"
+              min="0"
+              step="50"
+              placeholder="Ej. 118000"
+              class="admin-form-input"
+            >
           </div>
         </div>
 
@@ -740,6 +775,7 @@
               placeholder="Ej. 155000"
               class="admin-form-input"
             >
+            <span id="prod-margin-preview" style="font-size:0.78rem;font-weight:700;color:var(--action);margin-top:0.2rem;display:block;"></span>
           </div>
           <div class="admin-form-group">
             <label for="prod-stock" class="admin-form-label">Stock Actual (Unidades) *</label>
@@ -753,6 +789,39 @@
               class="admin-form-input"
             >
           </div>
+        </div>
+
+        <div class="admin-subcard" style="background:#EFF6FF;border:1px solid #BFDBFE;margin-bottom:0.5rem;">
+          <div class="admin-subcard-title" style="color:#1E3A8A;">
+            🧩 Receta de Combo / Six-Pack (Descuento automático de unidades base)
+          </div>
+          <p style="font-size:0.8rem;color:#1D4ED8;margin:0 0 0.6rem 0;">
+            Si este ítem es un Six-Pack, Canasta o Combo (ej. Old Parr + Red Bull), agrega sus productos base. Al venderlo, descontará automáticamente las unidades reales de bodega.
+          </p>
+          <div style="display:flex;gap:0.45rem;flex-wrap:wrap;align-items:center;">
+            <input
+              type="text"
+              id="kit-component-input"
+              list="kit-products-datalist"
+              placeholder="Buscar producto componente..."
+              class="admin-form-input"
+              style="flex:2;min-width:180px;height:38px;"
+            >
+            <datalist id="kit-products-datalist"></datalist>
+            <input
+              type="number"
+              id="kit-component-qty"
+              min="1"
+              value="6"
+              aria-label="Cantidad del componente"
+              class="admin-form-input"
+              style="width:76px;height:38px;"
+            >
+            <button type="button" id="btn-add-kit-component" class="btn-outline" style="height:38px;background:#FFF;font-weight:700;color:#1D4ED8;border-color:#93C5FD;">
+              + Agregar
+            </button>
+          </div>
+          <div id="kit-components-list" style="display:grid;gap:0.35rem;margin-top:0.6rem;"></div>
         </div>
 
         <div class="admin-subcard">
@@ -831,6 +900,43 @@
     </div>
   </dialog>
 
+  <!-- Modal Visor de Kardex Auditable de Inventario -->
+  <dialog id="kardex-dialog" closedby="any" style="max-width:860px;width:96%;">
+    <div class="dialog-head">
+      <h2>📜 Kardex Auditable de Inventario</h2>
+      <button type="button" id="close-kardex-dialog" class="btn-outline">Cerrar</button>
+    </div>
+    <div class="dialog-body">
+      <div style="display:flex;gap:0.5rem;margin-bottom:0.85rem;flex-wrap:wrap;">
+        <input
+          type="search"
+          id="kardex-search-input"
+          class="pos-search"
+          placeholder="Filtrar por producto, factura u orden (#POS- / #MUC- / #FAC-)..."
+          style="flex:1;min-width:240px;"
+        >
+        <button type="button" id="btn-refresh-kardex" class="btn-outline">Actualizar</button>
+      </div>
+      <div class="admin-table-wrap" style="max-height:460px;overflow-y:auto;">
+        <table class="admin-table" style="font-size:0.85rem;font-variant-numeric:tabular-nums;">
+          <thead>
+            <tr>
+              <th>Fecha / Hora</th>
+              <th>Producto</th>
+              <th>Tipo</th>
+              <th style="text-align:center;">Mov.</th>
+              <th style="text-align:center;">Stock (Ant → Nuevo)</th>
+              <th>Referencia / Usuario</th>
+            </tr>
+          </thead>
+          <tbody id="kardex-tbody">
+            <tr><td colspan="6" style="text-align:center;padding:1.5rem;color:var(--muted);">Cargando movimientos...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </dialog>
+
   <div id="admin-toast" class="toast-banner" hidden>Cambios guardados</div>
 
   <script>
@@ -848,6 +954,6 @@
       });
     });
   </script>
-  <script type="module" src="/admin.js?v=20261218v1"></script>
+  <script type="module" src="/admin.js?v=20261218v2"></script>
 </body>
 </html>

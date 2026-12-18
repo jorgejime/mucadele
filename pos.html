@@ -33,6 +33,9 @@
       <a href="/admin" id="pos-admin-nav-link" class="btn-outline btn-manual-link">
         ⚙️ Panel Admin (Inventario / Domiciliarios)
       </a>
+      <button type="button" id="open-dispatch-quick-btn" class="btn-outline" style="font-weight:700;display:inline-flex;align-items:center;gap:0.35rem;" title="Ver domicilios activos y efectivo en bolsillo de motorizados">
+        🛵 Domicilios (<span id="pos-live-dispatch-badge">0</span>)
+      </button>
       <button type="button" id="open-orders-btn" class="btn-outline">
         Pedidos y Arqueo (<span id="shift-count-badge">0</span>)
       </button>
@@ -41,6 +44,19 @@
       <a href="/api/logout?next=/pos" class="btn-outline" title="Cerrar sesión">Cerrar sesión</a>
     </div>
   </header>
+
+  <!-- Alerta en Vivo de Nuevo Pedido Entrante desde Tienda Web -->
+  <div id="pos-web-order-alert" class="no-print" role="alert" aria-live="assertive" hidden style="background:#034d27;color:#FFF;padding:0.65rem 1.1rem;display:flex;justify-content:space-between;align-items:center;gap:0.75rem;flex-wrap:wrap;font-size:0.92rem;font-weight:700;border-bottom:2px solid #16A34A;">
+    <span id="pos-web-order-alert-text">🔔 Nuevo pedido recibido desde la Tienda Web</span>
+    <div style="display:flex;gap:0.5rem;align-items:center;">
+      <button type="button" id="pos-web-order-view-btn" class="btn-outline" style="background:#FFF;color:#034d27;border-color:#FFF;font-weight:800;height:34px;padding:0 0.85rem;">
+        Ver Domicilio →
+      </button>
+      <button type="button" id="pos-web-order-dismiss-btn" style="background:transparent;border:1px solid rgba(255,255,255,0.5);color:#FFF;border-radius:6px;height:34px;padding:0 0.6rem;cursor:pointer;font-weight:700;">
+        ✕
+      </button>
+    </div>
+  </div>
 
   <!-- Barra de Múltiples Ventas Simultáneas (Hojas de Venta en Paralelo) -->
   <nav class="pos-tabs-strip no-print" aria-label="Hojas de venta simultáneas">
@@ -63,13 +79,18 @@
 
     <!-- Izquierda: Catálogo Táctil de Caja -->
     <section class="pos-catalog-panel" aria-label="Catálogo de productos">
-      <div class="pos-toolbar">
+      <div class="pos-toolbar" style="flex-wrap:wrap;gap:0.5rem;">
         <input
           type="search"
           id="pos-search"
           class="pos-search"
-          placeholder="Buscar licor, cerveza o hielo (clic para sumar a la cuenta)..."
+          placeholder="Pistolear código de barras o buscar licor (F1 / Enter para agregar)..."
+          autocomplete="off"
         >
+        <label style="display:inline-flex;align-items:center;gap:0.35rem;font-size:0.83rem;font-weight:700;padding:0 0.65rem;height:42px;border:1px solid var(--border);border-radius:10px;background:var(--surface);cursor:pointer;white-space:nowrap;">
+          <input type="checkbox" id="pos-only-instock-chk" checked style="width:16px;height:16px;accent-color:var(--action);">
+          <span>Solo con stock</span>
+        </label>
         <button type="button" id="clear-ticket-btn" class="btn-outline">Limpiar cuenta</button>
       </div>
 
@@ -168,10 +189,17 @@
           </button>
         </div>
 
-        <button type="button" id="pos-submit-btn" class="pos-charge-btn">
-          <span id="pos-submit-label">Cobrar en mostrador</span>
-          <span id="pos-submit-amount">$0</span>
-        </button>
+        <div style="display:grid;gap:0.45rem;margin-top:0.45rem;">
+          <button type="button" id="pos-quick-cash-btn" class="pos-charge-btn" title="Cobrar inmediatamente en efectivo exacto sin pasos extra (Atajo: F2)">
+            <span>⚡ Efectivo Exacto (F2)</span>
+            <span id="pos-quick-cash-amount">$0</span>
+          </button>
+
+          <button type="button" id="pos-submit-btn" class="btn-outline" style="height:46px;width:100%;display:flex;justify-content:space-between;align-items:center;padding:0 1rem;font-size:0.94rem;font-weight:800;border-width:1.5px;border-color:var(--text);color:var(--text);">
+            <span id="pos-submit-label">💳 Otros medios / Cambio / Fiado (F4)</span>
+            <span id="pos-submit-amount">$0</span>
+          </button>
+        </div>
       </form>
     </aside>
   </main>
@@ -385,8 +413,9 @@
         <div id="credits-list-container" style="display:grid;gap:0.75rem;"></div>
       </div>
 
-      <!-- Vista 3: Domicilios Activos -->
+      <!-- Vista 3: Domicilios Activos y Cuadre de Motorizados -->
       <div id="diag-view-shipday" hidden>
+        <div id="driver-cash-settlement-box" style="margin-bottom:1rem;"></div>
         <div class="pos-orders-header">
           <h3 class="pos-orders-title">Domicilios Activos y Despacho</h3>
           <div class="admin-actions-group">
@@ -512,7 +541,11 @@
           <div><span style="color:var(--muted);">Base Inicial:</span> <strong id="shift-active-base" style="font-variant-numeric:tabular-nums;">$0</strong></div>
           <div><span style="color:var(--muted);">Ventas Efectivo:</span> <strong id="shift-active-cash-sales" style="color:var(--action);font-variant-numeric:tabular-nums;">$0</strong></div>
           <div><span style="color:var(--muted);">Gastos Menores:</span> <strong id="shift-active-expenses" style="color:var(--danger);font-variant-numeric:tabular-nums;">$0</strong></div>
-          <div><span style="color:var(--muted);">Efectivo en Caja:</span> <strong id="shift-active-expected" style="font-size:1.05rem;font-weight:800;font-variant-numeric:tabular-nums;">$0</strong></div>
+          <div><span style="color:var(--muted);">Efectivo Total Turno:</span> <strong id="shift-active-expected" style="font-size:1.05rem;font-weight:800;font-variant-numeric:tabular-nums;">$0</strong></div>
+        </div>
+        <div id="shift-driver-pocket-notice" hidden style="margin-top:0.65rem;padding:0.55rem 0.75rem;border-radius:8px;background:#FFFBEB;border:1px solid #FCD34D;font-size:0.82rem;color:#92400E;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.4rem;">
+          <span>🛵 En bolsillo de motorizados: <strong id="shift-driver-pocket-amt">$0</strong></span>
+          <span>En gaveta física: <strong id="shift-drawer-only-amt">$0</strong></span>
         </div>
       </div>
 
@@ -741,6 +774,6 @@
       });
     })();
   </script>
-  <script type="module" src="/pos.js?v=20261218v1"></script>
+  <script type="module" src="/pos.js?v=20261218v2"></script>
 </body>
 </html>

@@ -5019,10 +5019,89 @@ async function ensurePhase1Schema(env) {
     try {
       await env.DB.prepare('ALTER TABLE orders ADD COLUMN shift_id INTEGER').run();
     } catch {}
+    try {
+      await env.DB.prepare("ALTER TABLE products ADD COLUMN barcode TEXT DEFAULT ''").run();
+    } catch {}
+    try {
+      await env.DB.prepare('ALTER TABLE products ADD COLUMN cost_price REAL DEFAULT 0').run();
+    } catch {}
+    try {
+      await env.DB.prepare("ALTER TABLE products ADD COLUMN kit_items_json TEXT DEFAULT ''").run();
+    } catch {}
+    try {
+      await env.DB.prepare("ALTER TABLE orders ADD COLUMN driver_cash_status TEXT DEFAULT 'na'").run();
+    } catch {}
+    try {
+      await env.DB.prepare('ALTER TABLE orders ADD COLUMN driver_settled_at TEXT').run();
+    } catch {}
+
+    await env.DB.prepare(
+      `CREATE TABLE IF NOT EXISTS inventory_movements (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        product_id TEXT NOT NULL,
+        product_name TEXT NOT NULL,
+        movement_type TEXT NOT NULL,
+        quantity_delta INTEGER NOT NULL,
+        previous_stock INTEGER DEFAULT 0,
+        new_stock INTEGER DEFAULT 0,
+        unit_cost REAL DEFAULT 0,
+        reference TEXT DEFAULT '',
+        created_by TEXT DEFAULT 'sistema',
+        created_at TEXT NOT NULL
+      )`
+    ).run();
 
     phase1SchemaReady = true;
   } catch (err) {
     console.error('ensurePhase1Schema warning:', err);
+  }
+}
+
+function parseKitItems(raw) {
+  if (!raw) return [];
+  try {
+    const arr = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!Array.isArray(arr)) return [];
+    return arr
+      .filter((x) => x && typeof x.product_id === 'string' && x.product_id.trim() && Number(x.qty) > 0)
+      .map((x) => ({
+        product_id: x.product_id.trim(),
+        name: String(x.name || x.product_id).trim(),
+        qty: Math.max(1, Math.round(Number(x.qty) || 1)),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+async function recordInventoryMovements(env, entries = []) {
+  if (!env || !env.DB || !Array.isArray(entries) || entries.length === 0) return;
+  try {
+    await ensurePhase1Schema(env);
+    const nowStr = getBogotaNowTimestamp();
+    const stmts = entries.map((e) =>
+      env.DB.prepare(
+        `INSERT INTO inventory_movements (
+          product_id, product_name, movement_type, quantity_delta, previous_stock, new_stock, unit_cost, reference, created_by, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        String(e.product_id || ''),
+        String(e.product_name || ''),
+        String(e.movement_type || 'ajuste_manual'),
+        Math.round(Number(e.quantity_delta) || 0),
+        Math.round(Number(e.previous_stock) || 0),
+        Math.round(Number(e.new_stock) || 0),
+        Number(e.unit_cost) || 0,
+        String(e.reference || ''),
+        String(e.created_by || 'sistema'),
+        e.created_at || nowStr
+      )
+    );
+    for (let i = 0; i < stmts.length; i += 40) {
+      await env.DB.batch(stmts.slice(i, i + 40));
+    }
+  } catch (err) {
+    console.error('Error registrando movimientos en Kardex:', err);
   }
 }
 
@@ -5308,49 +5387,84 @@ async function handleAuth(request, env) {
 async function handleCatalog(request, env) {
   const url = new URL(request.url);
   const showAll = url.searchParams.get('all') === '1';
+  const sessionUser = await verifySession(request, env);
 
-  // Si pide todos los productos (incluidos los ocultos), exigir sesión de admin
-  if (showAll) {
-    const user = await verifySession(request, env);
-    if (!user) return jsonResponse({ ok: false, error: 'No autorizado.' }, 401);
+  // Si pide todos los productos (incluidos los ocultos), exigir sesión
+  if (showAll && !sessionUser) {
+    return jsonResponse({ ok: false, error: 'No autorizado.' }, 401);
   }
 
   if (env && env.DB) {
+    await ensurePhase1Schema(env);
     try {
-      const sql = showAll
-        ? `SELECT p.*, s.name AS supplier_name, s.phone AS supplier_phone
-           FROM products p
-           LEFT JOIN suppliers s ON p.supplier_id = s.id
-           ORDER BY p.sort_order ASC, p.name ASC`
-        : `SELECT p.*, s.name AS supplier_name, s.phone AS supplier_phone
-           FROM products p
-           LEFT JOIN suppliers s ON p.supplier_id = s.id
-           WHERE p.active = 1
-           ORDER BY p.sort_order ASC, p.name ASC`;
-      const { results } = await env.DB.prepare(sql).all();
-      if (Array.isArray(results)) {
+      const allRes = await env.DB.prepare(
+        `SELECT p.*, s.name AS supplier_name, s.phone AS supplier_phone
+         FROM products p
+         LEFT JOIN suppliers s ON p.supplier_id = s.id
+         ORDER BY p.sort_order ASC, p.name ASC`
+      ).all();
+      const rawResults = allRes.results || [];
+      if (Array.isArray(rawResults)) {
+        const baseMap = new Map(rawResults.map((r) => [r.id, r]));
+        const mapped = rawResults
+          .filter((p) => showAll || Number(p.active ?? 1) === 1)
+          .map((p) => {
+            const kitItems = parseKitItems(p.kit_items_json);
+            const isKit = kitItems.length > 0;
+            let effectiveStock = Number(p.stock ?? 0);
+            let effectiveCost = Math.max(0, Number(p.cost_price ?? 0));
+
+            if (isKit) {
+              let minComboStock = Infinity;
+              let kitCostSum = 0;
+              for (const comp of kitItems) {
+                const compProd = baseMap.get(comp.product_id);
+                const compStock = compProd ? Math.max(0, Number(compProd.stock ?? 0)) : 0;
+                const compCost = compProd ? Math.max(0, Number(compProd.cost_price ?? 0)) : 0;
+                minComboStock = Math.min(minComboStock, Math.floor(compStock / comp.qty));
+                kitCostSum += comp.qty * compCost;
+              }
+              effectiveStock = Number.isFinite(minComboStock) ? Math.max(0, minComboStock) : 0;
+              if (effectiveCost === 0 && kitCostSum > 0) effectiveCost = Math.round(kitCostSum);
+            }
+
+            const itemOut = {
+              id: p.id,
+              name: p.name,
+              presentation: p.presentation,
+              category: p.category,
+              imageUrl: p.imageUrl,
+              price: Number(p.price),
+              stock: effectiveStock,
+              raw_stock: Number(p.stock ?? 0),
+              min_stock: Number(p.min_stock ?? 6),
+              reorder_qty: Number(p.reorder_qty ?? 12),
+              barcode: String(p.barcode || '').trim(),
+              is_kit: isKit,
+              kit_items: kitItems,
+              supplier_id: p.supplier_id ? Number(p.supplier_id) : null,
+              supplier_name: p.supplier_name || 'Sin proveedor asignado',
+              supplier_phone: p.supplier_phone || '',
+              active: Number(p.active ?? 1) === 1,
+              sort_order: effectiveStock > 0 ? Math.min(20, Number(p.sort_order ?? 100)) : Math.max(80, Number(p.sort_order ?? 100)),
+            };
+            if (sessionUser) {
+              itemOut.cost_price = effectiveCost;
+            }
+            return itemOut;
+          });
+
+        mapped.sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name, 'es'));
+
         return jsonResponse({
           ok: true,
           source: 'd1',
-          products: results.map((p) => ({
-            id: p.id,
-            name: p.name,
-            presentation: p.presentation,
-            category: p.category,
-            imageUrl: p.imageUrl,
-            price: Number(p.price),
-            stock: Number(p.stock ?? 0),
-            min_stock: Number(p.min_stock ?? 6),
-            reorder_qty: Number(p.reorder_qty ?? 12),
-            supplier_id: p.supplier_id ? Number(p.supplier_id) : null,
-            supplier_name: p.supplier_name || 'Sin proveedor asignado',
-            supplier_phone: p.supplier_phone || '',
-            active: Number(p.active ?? 1) === 1,
-            sort_order: Number(p.sort_order ?? 100),
-          })),
+          products: mapped,
         });
       }
-    } catch {}
+    } catch (err) {
+      console.error('Error handleCatalog D1:', err);
+    }
   }
 
   const list = showAll ? DEFAULT_CATALOG : DEFAULT_CATALOG.filter((p) => p.active === 1);
@@ -5472,14 +5586,22 @@ async function handleAdminProducts(request, env) {
   }
 
   if (request.method === 'PATCH') {
+    await ensurePhase1Schema(env);
     const id = String(body.id || '').trim();
     if (!id) return jsonResponse({ ok: false, error: 'Falta ID del producto.' }, 400);
 
     const existing = await env.DB.prepare('SELECT * FROM products WHERE id = ?').bind(id).first();
     if (!existing) return jsonResponse({ ok: false, error: 'Producto no encontrado.' }, 404);
 
-    const newStock = body.stock !== undefined ? Math.max(0, Number(body.stock) || 0) : existing.stock;
+    const prevStock = Number(existing.stock ?? 0);
+    const newStock = body.stock !== undefined ? Math.max(0, Number(body.stock) || 0) : prevStock;
     const newPrice = body.price !== undefined ? Math.max(0, Number(body.price) || 0) : existing.price;
+    const newCostPrice = body.cost_price !== undefined ? Math.max(0, Number(body.cost_price) || 0) : Number(existing.cost_price ?? 0);
+    const newBarcode = body.barcode !== undefined ? String(body.barcode || '').trim() : String(existing.barcode || '');
+    const newKitJson =
+      body.kit_items !== undefined
+        ? (parseKitItems(body.kit_items).length > 0 ? JSON.stringify(parseKitItems(body.kit_items)) : '')
+        : String(existing.kit_items_json || '');
     const newMinStock =
       body.min_stock !== undefined ? Math.max(0, Number(body.min_stock) || 0) : Number(existing.min_stock ?? 6);
     const newReorderQty =
@@ -5493,10 +5615,26 @@ async function handleAdminProducts(request, env) {
     const newActive = body.active !== undefined ? (body.active ? 1 : 0) : existing.active;
 
     await env.DB.prepare(
-      'UPDATE products SET stock = ?, price = ?, min_stock = ?, reorder_qty = ?, supplier_id = ?, active = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?'
+      'UPDATE products SET stock = ?, price = ?, cost_price = ?, barcode = ?, kit_items_json = ?, min_stock = ?, reorder_qty = ?, supplier_id = ?, active = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?'
     )
-      .bind(newStock, newPrice, newMinStock, newReorderQty, newSupplierId, newActive, id)
+      .bind(newStock, newPrice, newCostPrice, newBarcode, newKitJson, newMinStock, newReorderQty, newSupplierId, newActive, id)
       .run();
+
+    if (newStock !== prevStock) {
+      await recordInventoryMovements(env, [
+        {
+          product_id: id,
+          product_name: existing.name,
+          movement_type: 'ajuste_manual',
+          quantity_delta: newStock - prevStock,
+          previous_stock: prevStock,
+          new_stock: newStock,
+          unit_cost: newCostPrice,
+          reference: 'Ajuste directo en Inventario Admin',
+          created_by: user.username || 'admin',
+        },
+      ]);
+    }
 
     const autoPOs = await checkAndTriggerAutoReorder(env, [id]);
 
@@ -5509,6 +5647,7 @@ async function handleAdminProducts(request, env) {
       .bind(id)
       .first();
 
+    const parsedKit = parseKitItems(updatedRow.kit_items_json);
     return jsonResponse({
       ok: true,
       autoGeneratedPOs: autoPOs,
@@ -5516,6 +5655,10 @@ async function handleAdminProducts(request, env) {
         ...updatedRow,
         stock: Number(updatedRow.stock),
         price: Number(updatedRow.price),
+        cost_price: Number(updatedRow.cost_price ?? 0),
+        barcode: String(updatedRow.barcode || ''),
+        is_kit: parsedKit.length > 0,
+        kit_items: parsedKit,
         min_stock: Number(updatedRow.min_stock ?? 6),
         reorder_qty: Number(updatedRow.reorder_qty ?? 12),
         supplier_id: updatedRow.supplier_id ? Number(updatedRow.supplier_id) : null,
@@ -5527,6 +5670,7 @@ async function handleAdminProducts(request, env) {
   }
 
   if (request.method === 'POST' || request.method === 'PUT') {
+    await ensurePhase1Schema(env);
     const name = String(body.name || '').trim();
     const presentation = String(body.presentation || 'Unidad').trim();
     const category = String(body.category || 'otros').trim();
@@ -5534,6 +5678,10 @@ async function handleAdminProducts(request, env) {
       String(body.imageUrl || '').trim() ||
       'https://olimpica.vteximg.com.br/arquivos/ids/2492092/5000281003160_cd5cdf6c25ec4403ad9ca386feedb1cd.webp';
     const price = Math.max(0, Number(body.price) || 0);
+    const costPrice = Math.max(0, Number(body.cost_price) || 0);
+    const barcode = String(body.barcode || '').trim();
+    const kitItems = parseKitItems(body.kit_items);
+    const kitItemsJson = kitItems.length > 0 ? JSON.stringify(kitItems) : '';
     const stock = Math.max(0, Number(body.stock ?? 20));
     const minStock = Math.max(0, Number(body.min_stock ?? 6));
     const reorderQty = Math.max(1, Number(body.reorder_qty ?? 12));
@@ -5558,15 +5706,21 @@ async function handleAdminProducts(request, env) {
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/^-|-$/g, '')}-${Date.now().toString().slice(-4)}`;
 
+    const prevRow = await env.DB.prepare('SELECT stock FROM products WHERE id = ?').bind(slug).first();
+    const prevStock = prevRow ? Number(prevRow.stock ?? 0) : 0;
+
     await env.DB.prepare(
-      `INSERT INTO products (id, name, presentation, category, imageUrl, price, stock, min_stock, reorder_qty, supplier_id, active, sort_order, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+      `INSERT INTO products (id, name, presentation, category, imageUrl, price, cost_price, barcode, kit_items_json, stock, min_stock, reorder_qty, supplier_id, active, sort_order, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
        ON CONFLICT(id) DO UPDATE SET
          name = excluded.name,
          presentation = excluded.presentation,
          category = excluded.category,
          imageUrl = excluded.imageUrl,
          price = excluded.price,
+         cost_price = excluded.cost_price,
+         barcode = excluded.barcode,
+         kit_items_json = excluded.kit_items_json,
          stock = excluded.stock,
          min_stock = excluded.min_stock,
          reorder_qty = excluded.reorder_qty,
@@ -5575,10 +5729,28 @@ async function handleAdminProducts(request, env) {
          sort_order = excluded.sort_order,
          updated_at = CURRENT_TIMESTAMP`
     )
-      .bind(slug, name, presentation, category, imageUrl, price, stock, minStock, reorderQty, supplierId, active, sortOrder)
+      .bind(slug, name, presentation, category, imageUrl, price, costPrice, barcode, kitItemsJson, stock, minStock, reorderQty, supplierId, active, sortOrder)
       .run();
 
-    await checkAndTriggerAutoReorder(env, [slug]);
+    if ((!prevRow && stock > 0 && kitItems.length === 0) || (prevRow && stock !== prevStock && kitItems.length === 0)) {
+      await recordInventoryMovements(env, [
+        {
+          product_id: slug,
+          product_name: name,
+          movement_type: 'ajuste_manual',
+          quantity_delta: stock - prevStock,
+          previous_stock: prevStock,
+          new_stock: stock,
+          unit_cost: costPrice,
+          reference: prevRow ? 'Edición de ficha de producto' : 'Stock inicial de producto nuevo',
+          created_by: user.username || 'admin',
+        },
+      ]);
+    }
+
+    if (kitItems.length === 0) {
+      await checkAndTriggerAutoReorder(env, [slug]);
+    }
 
     return jsonResponse({
       ok: true,
@@ -5589,6 +5761,10 @@ async function handleAdminProducts(request, env) {
         category,
         imageUrl,
         price,
+        cost_price: costPrice,
+        barcode,
+        is_kit: kitItems.length > 0,
+        kit_items: kitItems,
         stock,
         min_stock: minStock,
         reorder_qty: reorderQty,
@@ -5724,21 +5900,38 @@ async function handleAdminPurchaseOrders(request, env) {
     }
 
     const items = JSON.parse(po.items_json || '[]');
+    const kardexEntries = [];
     for (const item of items) {
-      if (item.id && Number(item.qty) > 0) {
+      const qty = Math.max(0, Number(item.qty) || 0);
+      if (item.id && qty > 0) {
+        const cur = await env.DB.prepare('SELECT name, stock, cost_price FROM products WHERE id = ?').bind(item.id).first();
+        const prevStock = cur ? Number(cur.stock ?? 0) : 0;
         await env.DB.prepare(
           'UPDATE products SET stock = stock + ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?'
         )
-          .bind(Number(item.qty), item.id)
+          .bind(qty, item.id)
           .run();
+        kardexEntries.push({
+          product_id: item.id,
+          product_name: cur?.name || item.name || item.id,
+          movement_type: 'recepcion_oc',
+          quantity_delta: qty,
+          previous_stock: prevStock,
+          new_stock: prevStock + qty,
+          unit_cost: Number(cur?.cost_price ?? 0),
+          reference: `Recepción Orden #${po.po_number}`,
+          created_by: user.username || 'admin',
+        });
       }
     }
 
     await env.DB.prepare(
-      "UPDATE purchase_orders SET status = 'recibida', received_at = CURRENT_TIMESTAMP WHERE id = ?"
+      'UPDATE purchase_orders SET status = \'recibida\', received_at = ? WHERE id = ?'
     )
-      .bind(poId)
+      .bind(getBogotaNowTimestamp(), poId)
       .run();
+
+    await recordInventoryMovements(env, kardexEntries);
 
     return jsonResponse({ ok: true, receivedId: poId, itemsAdded: items.length });
   }
@@ -6254,6 +6447,11 @@ async function handlePosShift(request, env) {
       const initialCash = Number(openShift.initial_cash) || 0;
       const expectedCash = initialCash + cashSales + totalManualIncome - totalExpenses;
 
+      const driverPendRes = await env.DB.prepare(
+        "SELECT COALESCE(SUM(total), 0) as pending_cash FROM orders WHERE driver_cash_status = 'pending_driver'"
+      ).first();
+      const driverPendingCash = Math.max(0, Number(driverPendRes?.pending_cash || 0));
+
       return jsonResponse({
         ok: true,
         active: true,
@@ -6268,6 +6466,8 @@ async function handlePosShift(request, env) {
           total_expenses: totalExpenses,
           total_manual_income: totalManualIncome,
           expected_cash: expectedCash,
+          driver_pending_cash: driverPendingCash,
+          drawer_physical_expected: Math.max(0, expectedCash - driverPendingCash),
           orders_count: orders.length,
           movements,
         },
@@ -6886,21 +7086,47 @@ async function handleAdminApplyInvoice(request, env) {
       }
     }
 
-    // 1. Actualizar stock de existentes o auto-crear productos nuevos atómicamente en Cloudflare D1
+    // 1. Actualizar stock + costo promedio ponderado o crear productos nuevos atómicamente + Kardex
     const dbStatements = [];
     const affectedIds = [];
+    const kardexEntries = [];
+    const poNumber = invoice_number
+      ? `FAC-${String(invoice_number).replace(/[^a-zA-Z0-9-]/g, '')}`
+      : `ING-${Date.now().toString().slice(-6)}`;
 
     for (const item of validItems) {
       const qty = Math.max(1, Number(item.quantity) || 1);
+      const unitCost = Math.max(0, Number(item.unit_cost) || 0);
       const isNew = !item.product_id || item.product_id === '__new__';
 
       if (!isNew) {
         affectedIds.push(item.product_id);
+        const cur = await env.DB.prepare('SELECT name, stock, cost_price FROM products WHERE id = ?').bind(item.product_id).first();
+        const prevStock = cur ? Math.max(0, Number(cur.stock ?? 0)) : 0;
+        const prevCost = cur ? Math.max(0, Number(cur.cost_price ?? 0)) : 0;
+        const nextCost =
+          unitCost > 0
+            ? prevCost > 0 && prevStock > 0
+              ? Math.round((prevStock * prevCost + qty * unitCost) / (prevStock + qty))
+              : Math.round(unitCost)
+            : prevCost;
+
         dbStatements.push(
           env.DB.prepare(
-            'UPDATE products SET stock = stock + ?, supplier_id = COALESCE(supplier_id, ?), updated_at = CURRENT_TIMESTAMP WHERE id = ?'
-          ).bind(qty, resolvedSupplierId, item.product_id)
+            'UPDATE products SET stock = stock + ?, cost_price = ?, supplier_id = COALESCE(supplier_id, ?), updated_at = CURRENT_TIMESTAMP WHERE id = ?'
+          ).bind(qty, nextCost, resolvedSupplierId, item.product_id)
         );
+        kardexEntries.push({
+          product_id: item.product_id,
+          product_name: cur?.name || item.raw_name || item.product_id,
+          movement_type: 'compra_ia',
+          quantity_delta: qty,
+          previous_stock: prevStock,
+          new_stock: prevStock + qty,
+          unit_cost: unitCost || nextCost,
+          reference: `Factura Compra ${poNumber}`,
+          created_by: user.username || 'admin',
+        });
       } else {
         const rawName = String(item.raw_name || 'Producto Nuevo Factura').trim();
         const baseSlug = rawName
@@ -6910,7 +7136,6 @@ async function handleAdminApplyInvoice(request, env) {
           .replace(/[^a-z0-9]+/g, '-')
           .replace(/^-|-$/g, '');
         const newSlug = `${baseSlug || 'prod'}-${Date.now().toString().slice(-4)}-${Math.floor(Math.random() * 90 + 10)}`;
-        const unitCost = Math.max(0, Number(item.unit_cost) || 0);
         const salePrice =
           Number(item.sale_price) > 0
             ? Number(item.sale_price)
@@ -6924,19 +7149,28 @@ async function handleAdminApplyInvoice(request, env) {
 
         dbStatements.push(
           env.DB.prepare(
-            `INSERT INTO products (id, name, presentation, category, imageUrl, price, stock, min_stock, reorder_qty, supplier_id, active, sort_order, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 6, 12, ?, 1, 50, CURRENT_TIMESTAMP)`
-          ).bind(newSlug, rawName, presentation, category, defaultImg, salePrice, qty, resolvedSupplierId)
+            `INSERT INTO products (id, name, presentation, category, imageUrl, price, cost_price, stock, min_stock, reorder_qty, supplier_id, active, sort_order, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 6, 12, ?, 1, 50, CURRENT_TIMESTAMP)`
+          ).bind(newSlug, rawName, presentation, category, defaultImg, salePrice, Math.round(unitCost), qty, resolvedSupplierId)
         );
+        kardexEntries.push({
+          product_id: newSlug,
+          product_name: rawName,
+          movement_type: 'compra_ia',
+          quantity_delta: qty,
+          previous_stock: 0,
+          new_stock: qty,
+          unit_cost: unitCost,
+          reference: `Alta Factura Compra ${poNumber}`,
+          created_by: user.username || 'admin',
+        });
       }
     }
 
     await env.DB.batch(dbStatements);
+    await recordInventoryMovements(env, kardexEntries);
 
     // 2. Registrar en purchase_orders como orden de compra recibida (causación)
-    const poNumber = invoice_number
-      ? `FAC-${String(invoice_number).replace(/[^a-zA-Z0-9-]/g, '')}`
-      : `ING-${Date.now().toString().slice(-6)}`;
     const totalUnits = validItems.reduce((sum, i) => sum + Number(i.quantity), 0);
 
     await env.DB.prepare(
@@ -7358,15 +7592,31 @@ async function handleOrderPost(request, env) {
     }
   }
 
-  // 2. Consultar obligatoriamente la tabla products en D1 para cada producto
+  // 2. Consultar obligatoriamente la tabla products en D1 para cada producto (y sus componentes si es un Combo / Kit)
   let dbProducts = [];
   if (env && env.DB) {
     try {
       const placeholders = items.map(() => '?').join(', ');
       const ids = items.map((i) => i.id);
-      const query = `SELECT id, name, presentation, price, stock, active FROM products WHERE id IN (${placeholders})`;
+      const query = `SELECT id, name, presentation, price, cost_price, stock, active, kit_items_json FROM products WHERE id IN (${placeholders})`;
       const dbRes = await env.DB.prepare(query).bind(...ids).all();
       dbProducts = dbRes.results || [];
+
+      // Si algún producto del carrito es un Kit / Combo, cargar también sus productos componentes
+      const compIds = new Set();
+      for (const p of dbProducts) {
+        for (const comp of parseKitItems(p.kit_items_json)) {
+          if (!ids.includes(comp.product_id)) compIds.add(comp.product_id);
+        }
+      }
+      if (compIds.size > 0) {
+        const compArr = Array.from(compIds);
+        const compPh = compArr.map(() => '?').join(', ');
+        const compRes = await env.DB.prepare(
+          `SELECT id, name, presentation, price, cost_price, stock, active, kit_items_json FROM products WHERE id IN (${compPh})`
+        ).bind(...compArr).all();
+        dbProducts.push(...(compRes.results || []));
+      }
     } catch (err) {
       return jsonResponse({ ok: false, error: 'Error consultando inventario en D1: ' + err.message }, 500);
     }
@@ -7376,32 +7626,66 @@ async function handleOrderPost(request, env) {
 
   const dbMap = new Map(dbProducts.map((p) => [p.id, p]));
 
-  // 3. Validar existencia, estado activo y stock de cada producto
+  // 3. Validar existencia, estado activo y stock físico real (acumulando unidades directas + componentes de combos/six-packs)
   const orderItems = [];
+  const physicalDeductionsMap = new Map(); // productId -> { qty, isComboPart, comboNames: [] }
+
   for (const item of items) {
     const dbProd = dbMap.get(item.id);
     if (!dbProd || dbProd.active === 0) {
       return jsonResponse({ ok: false, error: `Producto no disponible: ${item.name || item.id}` }, 400);
     }
     const requestedQty = Number(item.quantity) || 1;
-    if (Number(dbProd.stock) < requestedQty) {
-      return jsonResponse(
-        {
-          ok: false,
-          error: `Stock insuficiente para ${dbProd.name}. Disponible: ${dbProd.stock}, solicitado: ${requestedQty}`,
-        },
-        400
-      );
+    const kitItems = parseKitItems(dbProd.kit_items_json);
+    let unitCost = Math.max(0, Number(dbProd.cost_price ?? 0));
+
+    if (kitItems.length > 0) {
+      let kitCostCalc = 0;
+      for (const comp of kitItems) {
+        const compProd = dbMap.get(comp.product_id);
+        if (!compProd) {
+          return jsonResponse({ ok: false, error: `Componente "${comp.name}" del combo "${dbProd.name}" no existe en catálogo.` }, 400);
+        }
+        const neededUnits = comp.qty * requestedQty;
+        const prevDed = physicalDeductionsMap.get(comp.product_id) || { qty: 0, reasons: [] };
+        prevDed.qty += neededUnits;
+        prevDed.reasons.push({ type: 'combo_componente', qty: neededUnits, label: `${requestedQty}x ${dbProd.name}` });
+        physicalDeductionsMap.set(comp.product_id, prevDed);
+        kitCostCalc += comp.qty * Math.max(0, Number(compProd.cost_price ?? 0));
+      }
+      if (unitCost === 0 && kitCostCalc > 0) unitCost = Math.round(kitCostCalc);
+    } else {
+      const prevDed = physicalDeductionsMap.get(dbProd.id) || { qty: 0, reasons: [] };
+      prevDed.qty += requestedQty;
+      prevDed.reasons.push({ type: 'venta', qty: requestedQty, label: dbProd.name });
+      physicalDeductionsMap.set(dbProd.id, prevDed);
     }
-    // Recalcular unitPrice usando exclusivamente el precio en D1 (ignorar item.price del cliente)
+
     const unitPrice = Number(dbProd.price) || 0;
     orderItems.push({
       id: dbProd.id,
       name: dbProd.name,
       unitPrice,
+      unitCost,
+      isKit: kitItems.length > 0,
       quantity: requestedQty,
       detail: dbProd.presentation || item.presentation || '',
     });
+  }
+
+  // Verificar que el stock físico disponible cubra la demanda acumulada
+  for (const [physId, dedInfo] of physicalDeductionsMap.entries()) {
+    const physProd = dbMap.get(physId);
+    const avail = Number(physProd?.stock ?? 0);
+    if (avail < dedInfo.qty) {
+      return jsonResponse(
+        {
+          ok: false,
+          error: `Stock insuficiente para ${physProd?.name || physId}. Disponible en bodega: ${avail}, requerido: ${dedInfo.qty}`,
+        },
+        400
+      );
+    }
   }
 
   // 4. Recalcular subtotales y total exclusivamente en el backend
@@ -7531,24 +7815,63 @@ async function handleOrderPost(request, env) {
     };
   }
 
-  // Función auxiliar para descontar stock de forma atómica en D1
+  // Determinar si el motorizado lleva efectivo por entregar a la caja
+  let hasCashInOrder = paymentMethod === 'efectivo';
+  if (paymentMethod === 'combinado' && Array.isArray(enrichedPaymentDetails.split)) {
+    hasCashInOrder = enrichedPaymentDetails.split.some((s) => s.method === 'efectivo' && Number(s.amount) > 0);
+  }
+  const driverCashStatus = !isNoDelivery && orderType === 'delivery' && hasCashInOrder ? 'pending_driver' : 'na';
+
+  // Función auxiliar para descontar stock físico real (incluyendo recetas de combos/kits) y registrar Kardex
   async function deductStockAndTriggerReorder() {
     if (env && env.DB) {
       try {
-        const updateStatements = orderItems.map((item) =>
-          env.DB.prepare(
-            'UPDATE products SET stock = stock - ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?'
-          ).bind(item.quantity, item.id)
-        );
-        await env.DB.batch(updateStatements);
-        await checkAndTriggerAutoReorder(env, orderItems.map((i) => i.id));
+        const updateStatements = [];
+        const kardexEntries = [];
+        const affectedPhysicalIds = [];
+
+        for (const [physId, dedInfo] of physicalDeductionsMap.entries()) {
+          const physProd = dbMap.get(physId);
+          if (!physProd) continue;
+          const prevStock = Number(physProd.stock ?? 0);
+          const nextStock = Math.max(0, prevStock - dedInfo.qty);
+          affectedPhysicalIds.push(physId);
+
+          updateStatements.push(
+            env.DB.prepare('UPDATE products SET stock = stock - ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').bind(
+              dedInfo.qty,
+              physId
+            )
+          );
+
+          const isCombo = dedInfo.reasons.some((r) => r.type === 'combo_componente');
+          const reasonDetail = dedInfo.reasons.map((r) => r.label).join(' + ');
+          kardexEntries.push({
+            product_id: physId,
+            product_name: physProd.name,
+            movement_type: isCombo ? 'combo_componente' : 'venta',
+            quantity_delta: -dedInfo.qty,
+            previous_stock: prevStock,
+            new_stock: nextStock,
+            unit_cost: Number(physProd.cost_price ?? 0),
+            reference: `Orden #${orderNumber}${isCombo ? ' (' + reasonDetail + ')' : ''}`,
+            created_by: sessionUser?.username || (orderType === 'pos_counter' ? 'pos' : 'tienda_web'),
+            created_at: bogotaNow,
+          });
+        }
+
+        if (updateStatements.length > 0) {
+          await env.DB.batch(updateStatements);
+        }
+        await recordInventoryMovements(env, kardexEntries);
+        await checkAndTriggerAutoReorder(env, affectedPhysicalIds);
       } catch (err) {
         console.error('Error descontando stock en D1:', err);
       }
     } else {
-      for (const item of orderItems) {
-        const p = dbMap.get(item.id);
-        if (p) p.stock = Math.max(0, p.stock - item.quantity);
+      for (const [physId, dedInfo] of physicalDeductionsMap.entries()) {
+        const p = dbMap.get(physId);
+        if (p) p.stock = Math.max(0, p.stock - dedInfo.qty);
       }
     }
   }
@@ -7573,8 +7896,8 @@ async function handleOrderPost(request, env) {
     if (env && env.DB) {
       try {
         await env.DB.prepare(
-          `INSERT INTO orders (order_number, shipday_order_id, order_type, customer_name, customer_phone, customer_address, payment_method, subtotal, delivery_fee, total, carrier_id, carrier_name, tracking_link, items_json, created_at, payment_status, payment_details, customer_doc, order_state, delivered_at, shift_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO orders (order_number, shipday_order_id, order_type, customer_name, customer_phone, customer_address, payment_method, subtotal, delivery_fee, total, carrier_id, carrier_name, tracking_link, items_json, created_at, payment_status, payment_details, customer_doc, order_state, delivered_at, shift_id, driver_cash_status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
           .bind(
             orderNumber,
@@ -7597,7 +7920,8 @@ async function handleOrderPost(request, env) {
             String(customerDoc || '').trim(),
             localState,
             deliveredAt,
-            activeShiftId
+            activeShiftId,
+            driverCashStatus
           )
           .run();
       } catch (err) {
@@ -7686,8 +8010,8 @@ async function handleOrderPost(request, env) {
       await deductStockAndTriggerReorder();
       if (env && env.DB) {
         await env.DB.prepare(
-          `INSERT INTO orders (order_number, shipday_order_id, order_type, customer_name, customer_phone, customer_address, payment_method, subtotal, delivery_fee, total, carrier_id, carrier_name, tracking_link, items_json, created_at, payment_status, payment_details, customer_doc, order_state, shift_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_DISPATCH', ?)`
+          `INSERT INTO orders (order_number, shipday_order_id, order_type, customer_name, customer_phone, customer_address, payment_method, subtotal, delivery_fee, total, carrier_id, carrier_name, tracking_link, items_json, created_at, payment_status, payment_details, customer_doc, order_state, shift_id, driver_cash_status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_DISPATCH', ?, ?)`
         ).bind(
           orderNumber,
           null,
@@ -7707,7 +8031,8 @@ async function handleOrderPost(request, env) {
           paymentStatus,
           JSON.stringify(enrichedPaymentDetails),
           String(customerDoc || '').trim(),
-          activeShiftId
+          activeShiftId,
+          driverCashStatus
         ).run();
       }
       return jsonResponse({
@@ -7784,8 +8109,8 @@ async function handleOrderPost(request, env) {
     if (env && env.DB) {
       try {
         await env.DB.prepare(
-          `INSERT INTO orders (order_number, shipday_order_id, order_type, customer_name, customer_phone, customer_address, payment_method, subtotal, delivery_fee, total, carrier_id, carrier_name, tracking_link, items_json, created_at, payment_status, payment_details, customer_doc, order_state, shift_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO orders (order_number, shipday_order_id, order_type, customer_name, customer_phone, customer_address, payment_method, subtotal, delivery_fee, total, carrier_id, carrier_name, tracking_link, items_json, created_at, payment_status, payment_details, customer_doc, order_state, shift_id, driver_cash_status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
           .bind(
             orderNumber,
@@ -7807,7 +8132,8 @@ async function handleOrderPost(request, env) {
             JSON.stringify(enrichedPaymentDetails),
             String(customerDoc || '').trim(),
             orderState,
-            activeShiftId
+            activeShiftId,
+            driverCashStatus
           )
           .run();
       } catch (err) {
@@ -9029,8 +9355,10 @@ async function handleAdminAlegraSync(request, env) {
       );
 
       // Preservar fotografías ya curadas en D1 cuando Alegra no provea imagen propia
-      const curProdsRes = await env.DB.prepare('SELECT id, imageUrl, supplier_id FROM products').all();
+      const curProdsRes = await env.DB.prepare('SELECT id, imageUrl, supplier_id, barcode FROM products').all();
       const existingProds = new Map((curProdsRes.results || []).map((p) => [p.id, p]));
+      const alegraIdToSlug = new Map(items.map((it) => [String(it.id), buildAlegraSlug(it.name, it.id)]));
+      const alegraById = new Map(items.map((it) => [String(it.id), it]));
       const fallbackImg = 'https://olimpica.vteximg.com.br/arquivos/ids/2492092/5000281003160_cd5cdf6c25ec4403ad9ca386feedb1cd.webp';
       const nowStr = getBogotaNowTimestamp();
 
@@ -9044,23 +9372,47 @@ async function handleAdminAlegraSync(request, env) {
         const price = Math.max(500, Number(mainPriceObj.price || 5000));
         const stock = Math.max(0, Math.round(Number(item.inventory?.availableQuantity || 0)));
         const minStock = Math.max(0, Math.round(Number(item.inventory?.minQuantity || 6)));
+        let costPrice = Math.max(0, Math.round(Number(item.inventory?.unitCost || 0)));
+        const barcode = String(item.reference || prev?.barcode || '').trim();
+        const kitItems = [];
+
+        if (item.type === 'kit' && Array.isArray(item.subitems) && item.subitems.length > 0) {
+          let kitCostSum = 0;
+          for (const sub of item.subitems) {
+            const subItem = sub.item || alegraById.get(String(sub.id || '')) || {};
+            const subId = String(subItem.id || '');
+            const subSlug = alegraIdToSlug.get(subId) || buildAlegraSlug(subItem.name, subId);
+            const qty = Math.max(1, Math.round(Number(sub.quantity || 1)));
+            const subCost = Number(subItem.inventory?.unitCost || alegraById.get(subId)?.inventory?.unitCost || 0);
+            kitCostSum += qty * subCost;
+            if (subId && subItem.name) {
+              kitItems.push({ product_id: subSlug, name: String(subItem.name).trim(), qty });
+            }
+          }
+          if (costPrice === 0 && kitCostSum > 0) costPrice = Math.round(kitCostSum);
+        }
+
+        const kitJson = kitItems.length > 0 ? JSON.stringify(kitItems) : '';
         const imageUrl = prev?.imageUrl || item.images?.[0]?.url || fallbackImg;
-        const sortOrder = stock > 0 ? 10 : 80;
+        const sortOrder = stock > 0 || kitItems.length > 0 ? 10 : 80;
         if (stock > 0) summary.products_in_stock++;
 
         stmts.push(
           env.DB.prepare(
-            `INSERT INTO products (id, name, presentation, category, imageUrl, price, stock, min_stock, reorder_qty, supplier_id, active, sort_order, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 12, ?, 1, ?, ?)
+            `INSERT INTO products (id, name, presentation, category, imageUrl, price, cost_price, barcode, kit_items_json, stock, min_stock, reorder_qty, supplier_id, active, sort_order, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 12, ?, 1, ?, ?)
              ON CONFLICT(id) DO UPDATE SET
                name = excluded.name,
                price = excluded.price,
+               cost_price = CASE WHEN excluded.cost_price > 0 THEN excluded.cost_price ELSE products.cost_price END,
+               barcode = CASE WHEN excluded.barcode != '' THEN excluded.barcode ELSE products.barcode END,
+               kit_items_json = excluded.kit_items_json,
                stock = excluded.stock,
                min_stock = excluded.min_stock,
                active = 1,
                sort_order = excluded.sort_order,
                updated_at = excluded.updated_at`
-          ).bind(slug, item.name.trim(), presentation, category, imageUrl, price, stock, minStock, prev?.supplier_id || null, sortOrder, nowStr)
+          ).bind(slug, item.name.trim(), presentation, category, imageUrl, price, costPrice, barcode, kitJson, stock, minStock, prev?.supplier_id || null, sortOrder, nowStr)
         );
         summary.products_synced++;
       }
@@ -9077,6 +9429,164 @@ async function handleAdminAlegraSync(request, env) {
   } catch (err) {
     return jsonResponse({ ok: false, error: err.message || 'Error sincronizando con Alegra.' }, 500);
   }
+}
+
+// --- Visor de Kardex Auditable (/api/admin/kardex) ---
+async function handleAdminKardex(request, env) {
+  const user = await verifySession(request, env);
+  if (!user || !isAdminUser(user)) {
+    return jsonResponse({ ok: false, error: 'Requiere rol Administrador.' }, 403);
+  }
+  if (!env || !env.DB) return jsonResponse({ ok: false, error: 'Base de datos no disponible.' }, 500);
+  await ensurePhase1Schema(env);
+
+  const url = new URL(request.url);
+  const productId = (url.searchParams.get('product_id') || '').trim();
+  const q = (url.searchParams.get('q') || '').trim();
+  const limit = Math.min(200, Math.max(10, Number(url.searchParams.get('limit')) || 80));
+
+  let res;
+  if (productId) {
+    res = await env.DB.prepare('SELECT * FROM inventory_movements WHERE product_id = ? ORDER BY id DESC LIMIT ?')
+      .bind(productId, limit)
+      .all();
+  } else if (q) {
+    const pat = `%${q}%`;
+    res = await env.DB.prepare(
+      'SELECT * FROM inventory_movements WHERE product_name LIKE ? OR reference LIKE ? OR movement_type LIKE ? ORDER BY id DESC LIMIT ?'
+    )
+      .bind(pat, pat, pat, limit)
+      .all();
+  } else {
+    res = await env.DB.prepare('SELECT * FROM inventory_movements ORDER BY id DESC LIMIT ?').bind(limit).all();
+  }
+
+  return jsonResponse({ ok: true, movements: res.results || [] });
+}
+
+// --- Monitor Ligero de Domicilios Web y Efectivo en Bolsillo de Motorizados (/api/pos/dispatch-monitor) ---
+async function handlePosDispatchMonitor(request, env) {
+  const user = await verifySession(request, env);
+  if (!user) return jsonResponse({ ok: false, error: 'No autorizado.' }, 401);
+  if (!env || !env.DB) return jsonResponse({ ok: false, error: 'Base de datos no disponible.' }, 500);
+  await ensurePhase1Schema(env);
+
+  const ordersRes = await env.DB.prepare(
+    `SELECT order_number, shipday_order_id, order_type, customer_name, customer_phone, customer_address,
+            payment_method, total, delivery_fee, carrier_id, carrier_name, tracking_link, items_json,
+            created_at, payment_status, payment_details, order_state, driver_cash_status, driver_settled_at
+     FROM orders
+     WHERE order_type IN ('delivery', 'pickup')
+       AND (order_state NOT IN ('ORDER_DELIVERED', 'COMPLETED_AT_COUNTER') OR driver_cash_status = 'pending_driver')
+     ORDER BY created_at DESC LIMIT 40`
+  ).all();
+
+  const list = (ordersRes.results || []).map((o) => {
+    let items = [];
+    try { items = JSON.parse(o.items_json || '[]'); } catch {}
+    let cashToCollect = 0;
+    if (o.driver_cash_status === 'pending_driver') {
+      if (o.payment_method === 'efectivo') {
+        cashToCollect = Number(o.total || 0);
+      } else if (o.payment_method === 'combinado') {
+        try {
+          const det = JSON.parse(o.payment_details || '{}');
+          const cashPart = (det.split || []).find((s) => s.method === 'efectivo');
+          cashToCollect = Number(cashPart?.amount || 0);
+        } catch {}
+      }
+    }
+    return {
+      ...o,
+      items,
+      cash_to_collect: cashToCollect,
+    };
+  });
+
+  const driverMap = new Map();
+  let driverPendingCashTotal = 0;
+  for (const ord of list) {
+    if (ord.driver_cash_status === 'pending_driver' && ord.cash_to_collect > 0) {
+      driverPendingCashTotal += ord.cash_to_collect;
+      const dName = (ord.carrier_name || 'Motorizado por asignar').trim();
+      if (!driverMap.has(dName)) {
+        driverMap.set(dName, { carrier_name: dName, pending_cash: 0, orders_count: 0, order_numbers: [] });
+      }
+      const d = driverMap.get(dName);
+      d.pending_cash += ord.cash_to_collect;
+      d.orders_count += 1;
+      d.order_numbers.push(ord.order_number);
+    }
+  }
+
+  // Última orden web reciente (MUC-* o RET-*) para notificación sonora en tiempo real en /pos
+  const latestWebRes = await env.DB.prepare(
+    `SELECT order_number, order_type, customer_name, total, created_at, order_state
+     FROM orders
+     WHERE order_type IN ('delivery', 'pickup')
+     ORDER BY rowid DESC LIMIT 1`
+  ).first();
+
+  return jsonResponse({
+    ok: true,
+    active_deliveries_count: list.length,
+    driver_pending_cash_total: driverPendingCashTotal,
+    drivers_pending: Array.from(driverMap.values()),
+    deliveries: list,
+    latest_web_order: latestWebRes || null,
+  });
+}
+
+// --- Liquidación de Efectivo Recibido de Motorizado en Caja (/api/pos/orders/settle-driver) ---
+async function handlePosSettleDriver(request, env) {
+  const user = await verifySession(request, env);
+  if (!user) return jsonResponse({ ok: false, error: 'No autorizado.' }, 401);
+  if (request.method !== 'POST') return jsonResponse({ ok: false, error: 'Method Not Allowed' }, 405);
+  if (!env || !env.DB) return jsonResponse({ ok: false, error: 'Base de datos no disponible.' }, 500);
+  await ensurePhase1Schema(env);
+
+  const body = await request.json().catch(() => ({}));
+  const orderNumber = String(body.order_number || '').trim();
+  const carrierName = String(body.carrier_name || '').trim();
+  const nowStr = getBogotaNowTimestamp();
+
+  if (!orderNumber && !carrierName) {
+    return jsonResponse({ ok: false, error: 'Indique order_number o carrier_name a liquidar.' }, 400);
+  }
+
+  if (orderNumber) {
+    await env.DB.prepare(
+      `UPDATE orders
+       SET driver_cash_status = 'settled_to_box',
+           driver_settled_at = ?,
+           order_state = 'ORDER_DELIVERED',
+           delivered_at = COALESCE(delivered_at, ?)
+       WHERE order_number = ?`
+    ).bind(nowStr, nowStr, orderNumber).run();
+    return jsonResponse({ ok: true, order_number: orderNumber, settled_at: nowStr, message: 'Efectivo del domicilio recibido y cuadrado en caja.' });
+  }
+
+  if (carrierName === 'Motorizado por asignar') {
+    await env.DB.prepare(
+      `UPDATE orders
+       SET driver_cash_status = 'settled_to_box',
+           driver_settled_at = ?,
+           order_state = 'ORDER_DELIVERED',
+           delivered_at = COALESCE(delivered_at, ?)
+       WHERE driver_cash_status = 'pending_driver' AND (carrier_name IS NULL OR carrier_name = '')`
+    ).bind(nowStr, nowStr).run();
+  } else {
+    await env.DB.prepare(
+      `UPDATE orders
+       SET driver_cash_status = 'settled_to_box',
+           driver_settled_at = ?,
+           order_state = 'ORDER_DELIVERED',
+           delivered_at = COALESCE(delivered_at, ?)
+       WHERE driver_cash_status = 'pending_driver' AND carrier_name = ?`
+    ).bind(nowStr, nowStr, carrierName).run();
+  }
+
+  return jsonResponse({ ok: true, carrier_name: carrierName, settled_at: nowStr, message: `Efectivo de ${carrierName} recibido en caja.` });
 }
 
 export default {
@@ -9169,6 +9679,18 @@ export default {
 
     if (path === '/api/admin/alegra/sync') {
       return handleAdminAlegraSync(request, env);
+    }
+
+    if (path === '/api/admin/kardex') {
+      return handleAdminKardex(request, env);
+    }
+
+    if (path === '/api/pos/dispatch-monitor') {
+      return handlePosDispatchMonitor(request, env);
+    }
+
+    if (path === '/api/pos/orders/settle-driver') {
+      return handlePosSettleDriver(request, env);
     }
 
     if (path === '/api/shipping/estimate') {

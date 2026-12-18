@@ -312,18 +312,29 @@ function updateTicketItem(productId, delta) {
 }
 
 // --- RENDER DE CATÁLOGO ---
+let onlyInStockFilter = true;
+
 function renderPOSCatalog() {
+  const onlyStockChk = document.getElementById('pos-only-instock-chk');
+  if (onlyStockChk) onlyInStockFilter = onlyStockChk.checked;
+
   const filtered = catalogData.filter((item) => {
     const matchCat = activeCat === 'todos' || item.category === activeCat;
+    const stockVal = Number(item.stock ?? 0);
+    if (onlyInStockFilter && stockVal <= 0) return false;
     const q = searchText.trim().toLowerCase();
-    const matchQ = !q || item.name.toLowerCase().includes(q);
-    return matchCat && matchQ;
+    if (!q) return matchCat;
+    const byName = (item.name || '').toLowerCase().includes(q);
+    const byCode = (item.barcode || '').toLowerCase().includes(q) || (item.id || '').toLowerCase() === q;
+    return matchCat && (byName || byCode);
   });
 
   if (filtered.length === 0) {
     posGrid.innerHTML = `<p style="grid-column:1/-1;color:var(--muted);text-align:center;padding:2.5rem 1rem;font-size:0.95rem;">${
       catalogData.length === 0
         ? 'No hay productos registrados en el inventario. Ingrese al Panel Admin para crear productos.'
+        : onlyInStockFilter
+        ? 'Sin productos con stock disponible en este filtro. Desmarca "Solo con stock" para ver referencias agotadas.'
         : 'Sin resultados para esta búsqueda.'
     }</p>`;
     return;
@@ -360,6 +371,9 @@ function renderPOSTicket() {
   const tab = getActiveTab();
   const { subtotal, fee, discountAmount, discountType, discountValue, discountReason, total } = getTicketTotal();
 
+  const quickCashBtn = document.getElementById('pos-quick-cash-btn');
+  const quickCashAmt = document.getElementById('pos-quick-cash-amount');
+
   if (tab.saleMode === 'pos_counter') {
     if (posDeliveryFields) posDeliveryFields.hidden = true;
     if (posCustomerPhone) posCustomerPhone.required = false;
@@ -367,7 +381,8 @@ function renderPOSTicket() {
     if (posCustomerName) posCustomerName.placeholder = 'Cliente Mostrador (Opcional)';
     if (posDeliveryLabel) posDeliveryLabel.textContent = 'Entrega en mostrador';
     if (posDeliveryFee) posDeliveryFee.textContent = '$0 (Sin domicilio)';
-    if (posSubmitLabel) posSubmitLabel.textContent = 'Cobrar en mostrador';
+    if (posSubmitLabel) posSubmitLabel.textContent = '💳 Otros medios / Cambio / Fiado (F4)';
+    if (quickCashBtn) quickCashBtn.hidden = false;
   } else {
     if (posDeliveryFields) posDeliveryFields.hidden = false;
     if (posCustomerPhone) posCustomerPhone.required = true;
@@ -375,12 +390,14 @@ function renderPOSTicket() {
     if (posCustomerName) posCustomerName.placeholder = 'Nombre del cliente (Domicilio)';
     if (posDeliveryLabel) posDeliveryLabel.textContent = 'Costo de domicilio';
     if (posDeliveryFee) posDeliveryFee.textContent = formatCOP(fee);
-    if (posSubmitLabel) posSubmitLabel.textContent = 'Cobrar y despachar domicilio';
+    if (posSubmitLabel) posSubmitLabel.textContent = '🛵 Cobrar y despachar domicilio (F4)';
+    if (quickCashBtn) quickCashBtn.hidden = true;
   }
 
   if (posSubtotal) posSubtotal.textContent = formatCOP(subtotal);
   if (posTotal) posTotal.textContent = formatCOP(total);
   if (posSubmitAmount) posSubmitAmount.textContent = formatCOP(total);
+  if (quickCashAmt) quickCashAmt.textContent = formatCOP(total);
   if (shiftCountBadge) shiftCountBadge.textContent = String(shiftSales.length);
 
   // Fila de Descuento
@@ -404,12 +421,14 @@ function renderPOSTicket() {
   }
 
   if (tab.ticket.length === 0) {
-    posTicketList.innerHTML = `<p style="margin:0.5rem 0;color:var(--muted);font-size:0.92rem;text-align:center;">Toque cualquier producto a la izquierda para agregarlo a esta venta.</p>`;
+    posTicketList.innerHTML = `<p style="margin:0.5rem 0;color:var(--muted);font-size:0.92rem;text-align:center;">Toque o escanee con pistola cualquier producto para agregarlo a la venta.</p>`;
     if (posSubmitBtn) posSubmitBtn.disabled = true;
+    if (quickCashBtn) quickCashBtn.disabled = true;
     return;
   }
 
   if (posSubmitBtn) posSubmitBtn.disabled = false;
+  if (quickCashBtn) quickCashBtn.disabled = false;
   posTicketList.innerHTML = tab.ticket
     .map(
       (item) => `
@@ -976,7 +995,44 @@ async function executeOrderSubmission() {
   }
 }
 
-// Botón de Cobro principal en el POS (Abre el Modal Pagar Factura)
+// Botón de Cobro 1-Clic Efectivo Exacto (F2) y Botón Otros Medios (F4)
+let quickCashBusy = false;
+async function processQuickExactCashSale() {
+  if (quickCashBusy) return;
+  const tab = getActiveTab();
+  const { total } = getTicketTotal();
+  if (!tab || tab.ticket.length === 0 || total <= 0) return;
+
+  if (tab.saleMode !== 'pos_counter') {
+    openPaymentModal();
+    return;
+  }
+
+  const mustHaveShift = Number(window.storeSettings?.require_open_shift ?? 1) === 1;
+  if (mustHaveShift && !currentShiftData) {
+    alert('⚠️ Primero debes iniciar el turno de caja e ingresar la base inicial en efectivo antes de cobrar.');
+    openShiftDialog('open');
+    return;
+  }
+
+  const qBtn = document.getElementById('pos-quick-cash-btn');
+  quickCashBusy = true;
+  if (qBtn) qBtn.disabled = true;
+  try {
+    activePaymentMethod = 'efectivo';
+    activeTendered = total;
+    await executeOrderSubmission();
+  } finally {
+    quickCashBusy = false;
+    if (qBtn && getActiveTab().ticket.length > 0) qBtn.disabled = false;
+  }
+}
+
+document.getElementById('pos-quick-cash-btn')?.addEventListener('click', (e) => {
+  e.preventDefault();
+  processQuickExactCashSale();
+});
+
 posSubmitBtn?.addEventListener('click', (e) => {
   e.preventDefault();
   openPaymentModal();
@@ -1383,74 +1439,8 @@ async function loadOrdersAndKPIs() {
         .join('');
     }
 
-    // Actualizar Pedidos Shipday
-    const shipdayOrders = data.orders || [];
-    if (shipdayOrders.length === 0) {
-      liveOrdersContainer.innerHTML = `<p style="color:var(--muted);margin:0;">No hay domicilios en curso en este momento.</p>`;
-    } else {
-      liveOrdersContainer.innerHTML = shipdayOrders
-        .slice(0, 15)
-        .map((o) => {
-          const isPickupOrCounter =
-            String(o.deliveryInstruction || '').includes('SIN DOMICILIO') ||
-            String(o.orderNumber || '').startsWith('POS-') ||
-            String(o.orderNumber || '').startsWith('RET-');
-
-          const orderState = o.orderStatus?.orderState || 'CREATED';
-          const trackingLink = o.trackingLink || null;
-          const carrierName = o.carrier?.name || 'Por asignar';
-
-          return `
-            <div style="border:1px solid var(--border);border-radius:12px;padding:0.85rem;display:flex;justify-content:space-between;align-items:center;gap:0.75rem;flex-wrap:wrap;background:var(--bg);">
-              <div style="flex:1;min-width:240px;">
-                <div style="display:flex;gap:0.4rem;align-items:center;flex-wrap:wrap;">
-                  <span style="font-size:0.78rem;font-weight:800;padding:0.2rem 0.5rem;border-radius:6px;background:${
-                    isPickupOrCounter ? '#E5E5EA' : '#034d27'
-                  };color:${isPickupOrCounter ? '#111' : '#FFF'};">
-                    ${isPickupOrCounter ? 'MOSTRADOR / LOCAL' : 'DOMICILIO SHIPDAY'}
-                  </span>
-                  <span class="pos-badge" style="font-size:0.72rem;background:#F6F6F7;color:#111;border:1px solid var(--border);">
-                    ${escapeHTML(orderState)}
-                  </span>
-                  <strong style="margin-left:0.2rem;">#${escapeHTML(o.orderNumber)}</strong>
-                </div>
-                <div style="font-size:0.88rem;font-weight:700;margin-top:0.25rem;">
-                  👤 ${escapeHTML(o.customer?.name || 'Cliente')} ${o.customer?.phoneNumber ? `· 📞 ${escapeHTML(o.customer.phoneNumber)}` : ''}
-                </div>
-                <div style="font-size:0.82rem;color:var(--muted);margin-top:0.15rem;">
-                  🛵 Domiciliario: <strong>${escapeHTML(carrierName)}</strong>
-                </div>
-                <div style="font-size:0.82rem;color:var(--muted);margin-top:0.15rem;">
-                  📍 ${escapeHTML(o.customer?.address || o.deliveryInstruction || '')}
-                </div>
-              </div>
-
-              <div style="display:flex;flex-direction:column;align-items:flex-end;gap:0.4rem;">
-                <div style="font-weight:800;font-size:1.15rem;font-variant-numeric:tabular-nums;">
-                  ${formatCOP(o.costing?.totalCost || 0)}
-                </div>
-                <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
-                  ${
-                    orderState !== 'READY_TO_PICKUP' && orderState !== 'ORDER_DELIVERED'
-                      ? `<button type="button" class="btn-outline shipday-ready-btn" data-order-id="${o.orderId}" style="font-size:0.78rem;padding:0.25rem 0.5rem;border-color:var(--action);color:var(--action);font-weight:700;">
-                          📦 Listo para recoger
-                        </button>`
-                      : `<span style="font-size:0.78rem;color:var(--action);font-weight:700;">✓ Listo en barra</span>`
-                  }
-                  ${
-                    trackingLink
-                      ? `<a href="${trackingLink}" target="_blank" rel="noopener noreferrer" class="btn-outline" style="font-size:0.78rem;padding:0.25rem 0.5rem;text-decoration:none;border-color:#0284C7;color:#0284C7;font-weight:700;">
-                          🗺️ GPS en Vivo
-                        </a>`
-                      : ''
-                  }
-                </div>
-              </div>
-            </div>
-          `;
-        })
-        .join('');
-    }
+    // Actualizar Domicilios y Efectivo en Bolsillo de Motorizados
+    await renderLiveDispatchAndDriverCash(data.orders || []);
   } catch (err) {
     arqueoBreakdownTbody.innerHTML = `<tr><td colspan="3" style="color:var(--danger);">Error cargando arqueo: ${escapeHTML(err.message)}</td></tr>`;
   }
@@ -1628,6 +1618,10 @@ document.querySelectorAll('.pos-filter-btn').forEach((btn) => {
 
 document.getElementById('pos-search')?.addEventListener('input', (event) => {
   searchText = event.target.value;
+  renderPOSCatalog();
+});
+
+document.getElementById('pos-only-instock-chk')?.addEventListener('change', () => {
   renderPOSCatalog();
 });
 
@@ -2005,6 +1999,18 @@ function openShiftDialog(targetView = null) {
       document.getElementById('shift-active-cash-sales').textContent = formatCOP(currentShiftData.total_sales_cash || 0);
       document.getElementById('shift-active-expenses').textContent = formatCOP(currentShiftData.total_expenses || 0);
       document.getElementById('shift-active-expected').textContent = formatCOP(currentShiftData.expected_cash || 0);
+
+      const driverNotice = document.getElementById('shift-driver-pocket-notice');
+      const driverPocketAmt = Number(currentShiftData.driver_pending_cash || 0);
+      if (driverNotice) {
+        if (driverPocketAmt > 0) {
+          driverNotice.hidden = false;
+          document.getElementById('shift-driver-pocket-amt').textContent = formatCOP(driverPocketAmt);
+          document.getElementById('shift-drawer-only-amt').textContent = formatCOP(currentShiftData.drawer_physical_expected || 0);
+        } else {
+          driverNotice.hidden = true;
+        }
+      }
 
       const movementsList = document.getElementById('shift-movements-list');
       if (movementsList) {
@@ -2389,14 +2395,422 @@ function setupCustomerAutocomplete() {
   });
 }
 
-// Inicialización de turnos y clientes
-document.addEventListener('DOMContentLoaded', () => {
+// Inicialización de turnos, clientes, pistola lectora de códigos y monitor de domicilios
+/* ==========================================================================
+   MOTOR DE AUDIO SINTÉTICO, PISTOLA LÁSER EAN, ATAJOS F1/F2/F4 Y MONITOR WEB
+   ========================================================================== */
+let posAudioCtx = null;
+function playPosBeep(kind = 'scan') {
+  try {
+    const AudioContextCls = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextCls) return;
+    if (!posAudioCtx) posAudioCtx = new AudioContextCls();
+    if (posAudioCtx.state === 'suspended') posAudioCtx.resume();
+
+    const now = posAudioCtx.currentTime;
+    if (kind === 'scan') {
+      const osc = posAudioCtx.createOscillator();
+      const gain = posAudioCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(1080, now);
+      gain.gain.setValueAtTime(0.08, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+      osc.connect(gain);
+      gain.connect(posAudioCtx.destination);
+      osc.start(now);
+      osc.stop(now + 0.06);
+    } else if (kind === 'error') {
+      const osc = posAudioCtx.createOscillator();
+      const gain = posAudioCtx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(220, now);
+      gain.gain.setValueAtTime(0.09, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+      osc.connect(gain);
+      gain.connect(posAudioCtx.destination);
+      osc.start(now);
+      osc.stop(now + 0.18);
+    } else if (kind === 'bell') {
+      [880, 1318.5].forEach((freq, idx) => {
+        const osc = posAudioCtx.createOscillator();
+        const gain = posAudioCtx.createGain();
+        const t0 = now + idx * 0.14;
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, t0);
+        gain.gain.setValueAtTime(0.16, t0);
+        gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.35);
+        osc.connect(gain);
+        gain.connect(posAudioCtx.destination);
+        osc.start(t0);
+        osc.stop(t0 + 0.35);
+      });
+    }
+  } catch {}
+}
+
+function tryAddProductByBarcodeOrQuery(rawQuery) {
+  const q = String(rawQuery || '').trim().toLowerCase();
+  if (!q) return false;
+
+  // 1. Coincidencia exacta por código de barras o ID
+  let match = catalogData.find(
+    (p) => (p.barcode && p.barcode.trim().toLowerCase() === q) || (p.id && p.id.toLowerCase() === q)
+  );
+
+  // 2. Si no hubo código exacto, buscar si hay un único producto que coincida por texto
+  if (!match) {
+    const candidates = catalogData.filter(
+      (p) =>
+        (activeCat === 'todos' || p.category === activeCat) &&
+        (!onlyInStockFilter || Number(p.stock ?? 0) > 0) &&
+        ((p.name || '').toLowerCase().includes(q) || (p.barcode || '').toLowerCase().includes(q))
+    );
+    if (candidates.length === 1) {
+      match = candidates[0];
+    }
+  }
+
+  if (!match) {
+    playPosBeep('error');
+    return false;
+  }
+
+  if (Number(match.stock ?? 0) <= 0) {
+    playPosBeep('error');
+    alert(`El producto "${match.name}" está agotado en inventario (Stock: 0).`);
+    return true;
+  }
+
+  updateTicketItem(match.id, 1);
+  playPosBeep('scan');
+  return true;
+}
+
+function setupBarcodeScannerAndShortcuts() {
+  const searchEl = document.getElementById('pos-search');
+  let scanBuffer = '';
+  let lastKeyTime = 0;
+
+  // Enter directo dentro del buscador del POS
+  searchEl?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      const q = searchEl.value.trim();
+      if (!q) return;
+      const added = tryAddProductByBarcodeOrQuery(q);
+      if (added) {
+        searchEl.value = '';
+        searchText = '';
+        renderPOSCatalog();
+      }
+    }
+  });
+
+  // Escucha global de pistola láser USB y atajos de caja F1 / F2 / F4
+  document.addEventListener('keydown', (e) => {
+    const hasOpenDialog = Boolean(document.querySelector('dialog[open]'));
+
+    if (e.key === 'F1') {
+      e.preventDefault();
+      if (!hasOpenDialog && searchEl) {
+        searchEl.focus();
+        searchEl.select();
+      }
+      return;
+    }
+
+    if (e.key === 'F2') {
+      e.preventDefault();
+      if (!hasOpenDialog) {
+        processQuickExactCashSale();
+      }
+      return;
+    }
+
+    if (e.key === 'F4') {
+      e.preventDefault();
+      if (!hasOpenDialog) {
+        openPaymentModal();
+      }
+      return;
+    }
+
+    if (hasOpenDialog) return;
+    const tag = (document.activeElement?.tagName || '').toUpperCase();
+    const isTypingInInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+    if (isTypingInInput) return;
+
+    const now = performance.now();
+    if (now - lastKeyTime > 75) {
+      scanBuffer = '';
+    }
+    lastKeyTime = now;
+
+    if (e.key === 'Enter' && scanBuffer.length >= 4) {
+      e.preventDefault();
+      const code = scanBuffer;
+      scanBuffer = '';
+      tryAddProductByBarcodeOrQuery(code);
+    } else if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      scanBuffer += e.key;
+    }
+  });
+}
+
+let lastSeenWebOrderNumber = null;
+let initialMonitorBooted = false;
+
+async function renderLiveDispatchAndDriverCash(shipdayOrders = []) {
+  const settlementBox = document.getElementById('driver-cash-settlement-box');
+  try {
+    const res = await fetch('/api/pos/dispatch-monitor');
+    const mon = res.ok ? await res.json() : { ok: false };
+    const driversPending = mon.drivers_pending || [];
+    const deliveries = mon.deliveries || [];
+
+    if (settlementBox) {
+      if (driversPending.length === 0) {
+        settlementBox.innerHTML = `
+          <div style="background:#F0FDF4;border:1px solid #86EFAC;color:#166534;padding:0.7rem 0.95rem;border-radius:10px;font-size:0.86rem;font-weight:700;">
+            ✓ Todos los domiciliarios están al día con el efectivo de caja ($0 pendiente en calle).
+          </div>
+        `;
+      } else {
+        settlementBox.innerHTML = `
+          <div style="background:#FFFBEB;border:1.5px solid #F59E0B;border-radius:12px;padding:0.9rem 1rem;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.6rem;">
+              <strong style="color:#92400E;font-size:0.95rem;">🛵 Efectivo en Bolsillo de Motorizados (Pendiente por entregar a Caja)</strong>
+              <strong style="color:#B45309;font-size:1.1rem;font-variant-numeric:tabular-nums;">Total: ${formatCOP(mon.driver_pending_cash_total || 0)}</strong>
+            </div>
+            <div style="display:grid;gap:0.5rem;">
+              ${driversPending
+                .map(
+                  (d) => `
+                <div style="background:#FFF;border:1px solid #FDE68A;border-radius:8px;padding:0.6rem 0.8rem;display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+                  <div>
+                    <strong>${escapeHTML(d.carrier_name)}</strong>
+                    <span style="font-size:0.8rem;color:var(--muted);"> · ${d.orders_count} domicilio(s) (${escapeHTML(d.order_numbers.join(', '))})</span>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:0.6rem;">
+                    <strong style="color:var(--danger);font-variant-numeric:tabular-nums;">${formatCOP(d.pending_cash)}</strong>
+                    <button type="button" class="btn-outline btn-settle-driver-carrier" data-carrier-name="${escapeHTML(d.carrier_name)}" style="height:34px;font-size:0.8rem;font-weight:700;border-color:var(--action);color:var(--action);">
+                      💵 Recibir Efectivo en Caja ✓
+                    </button>
+                  </div>
+                </div>
+              `
+                )
+                .join('')}
+            </div>
+          </div>
+        `;
+      }
+    }
+
+    // Combinar vista de domicilios locales D1 con Shipday si existen
+    if (deliveries.length === 0 && shipdayOrders.length === 0) {
+      liveOrdersContainer.innerHTML = `<p style="color:var(--muted);margin:0;">No hay domicilios en curso en este momento.</p>`;
+      return;
+    }
+
+    const shipdayByNum = new Map((shipdayOrders || []).map((so) => [String(so.orderNumber || ''), so]));
+    const cardsHtml = deliveries.map((d) => {
+      const sd = shipdayByNum.get(d.order_number);
+      const orderState = sd?.orderStatus?.orderState || d.order_state || 'CREATED';
+      const trackingLink = sd?.trackingLink || d.tracking_link || null;
+      const carrierName = sd?.carrier?.name || d.carrier_name || 'Por asignar';
+      const shipdayId = sd?.orderId || d.shipday_order_id || null;
+      const needsDriverCash = d.driver_cash_status === 'pending_driver' && d.cash_to_collect > 0;
+      const itemsSummary = (d.items || []).map((i) => `${i.quantity}x ${i.name}`).join(', ');
+
+      return `
+        <div style="border:1px solid var(--border);border-radius:12px;padding:0.85rem;display:flex;justify-content:space-between;align-items:center;gap:0.75rem;flex-wrap:wrap;background:var(--bg);">
+          <div style="flex:1;min-width:240px;">
+            <div style="display:flex;gap:0.4rem;align-items:center;flex-wrap:wrap;">
+              <span style="font-size:0.76rem;font-weight:800;padding:0.2rem 0.5rem;border-radius:6px;background:#034d27;color:#FFF;">
+                ${d.order_type === 'pickup' ? 'RETIRO EN TIENDA' : 'DOMICILIO'}
+              </span>
+              <span class="pos-badge" style="font-size:0.72rem;background:#F6F6F7;color:#111;border:1px solid var(--border);">
+                ${escapeHTML(orderState)}
+              </span>
+              ${
+                needsDriverCash
+                  ? `<span class="pos-badge" style="font-size:0.72rem;background:#FEF3C7;color:#92400E;border:1px solid #FCD34D;">Efectivo motorizado: ${formatCOP(d.cash_to_collect)}</span>`
+                  : ''
+              }
+              <strong style="margin-left:0.2rem;">#${escapeHTML(d.order_number)}</strong>
+            </div>
+            <div style="font-size:0.88rem;font-weight:700;margin-top:0.25rem;">
+              👤 ${escapeHTML(d.customer_name)} · 📞 ${escapeHTML(d.customer_phone)}
+            </div>
+            <div style="font-size:0.82rem;color:var(--muted);margin-top:0.15rem;">
+              🛵 Motorizado: <strong>${escapeHTML(carrierName)}</strong> · Pago: <strong>${escapeHTML(d.payment_method)}</strong>
+            </div>
+            <div style="font-size:0.82rem;color:var(--muted);margin-top:0.15rem;">
+              📍 ${escapeHTML(d.customer_address)}
+            </div>
+            ${itemsSummary ? `<div style="font-size:0.8rem;color:var(--text);margin-top:0.2rem;">🛍️ ${escapeHTML(itemsSummary)}</div>` : ''}
+          </div>
+          <div style="display:flex;flex-direction:column;align-items:flex-end;gap:0.4rem;">
+            <div style="font-weight:800;font-size:1.15rem;font-variant-numeric:tabular-nums;">
+              ${formatCOP(d.total)}
+            </div>
+            <div style="display:flex;gap:0.35rem;flex-wrap:wrap;justify-content:flex-end;">
+              ${
+                shipdayId && orderState !== 'READY_TO_PICKUP' && orderState !== 'ORDER_DELIVERED'
+                  ? `<button type="button" class="btn-outline shipday-ready-btn" data-order-id="${escapeHTML(shipdayId)}" style="font-size:0.78rem;padding:0.25rem 0.5rem;border-color:var(--action);color:var(--action);font-weight:700;">
+                      📦 Listo para recoger
+                    </button>`
+                  : ''
+              }
+              ${
+                needsDriverCash
+                  ? `<button type="button" class="btn-outline btn-settle-driver-order" data-order-number="${escapeHTML(d.order_number)}" style="font-size:0.78rem;padding:0.25rem 0.55rem;border-color:#034d27;color:#034d27;font-weight:700;">
+                      💵 Recibir Efectivo ✓
+                    </button>`
+                  : ''
+              }
+              ${
+                trackingLink
+                  ? `<a href="${sanitizeUrl(trackingLink)}" target="_blank" rel="noopener noreferrer" class="btn-outline" style="font-size:0.78rem;padding:0.25rem 0.5rem;text-decoration:none;border-color:#0284C7;color:#0284C7;font-weight:700;">
+                      🗺️ GPS
+                    </a>`
+                  : ''
+              }
+            </div>
+          </div>
+        </div>
+      `;
+    });
+
+    liveOrdersContainer.innerHTML = cardsHtml.join('');
+  } catch (err) {
+    liveOrdersContainer.innerHTML = `<p style="color:var(--danger);margin:0;">Error cargando domicilios: ${escapeHTML(err.message)}</p>`;
+  }
+}
+
+async function pollDispatchMonitor() {
+  try {
+    const res = await fetch('/api/pos/dispatch-monitor');
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data.ok) return;
+
+    const badge = document.getElementById('pos-live-dispatch-badge');
+    const quickBtn = document.getElementById('open-dispatch-quick-btn');
+    const count = Number(data.active_deliveries_count || 0);
+    if (badge) badge.textContent = String(count);
+    if (quickBtn) {
+      if (count > 0) {
+        quickBtn.style.borderColor = '#D97706';
+        quickBtn.style.color = '#92400E';
+        quickBtn.style.background = '#FEF3C7';
+      } else {
+        quickBtn.style.borderColor = '';
+        quickBtn.style.color = '';
+        quickBtn.style.background = '';
+      }
+    }
+
+    const latest = data.latest_web_order;
+    if (!initialMonitorBooted) {
+      lastSeenWebOrderNumber = latest ? latest.order_number : null;
+      initialMonitorBooted = true;
+    } else if (latest && latest.order_number && latest.order_number !== lastSeenWebOrderNumber) {
+      lastSeenWebOrderNumber = latest.order_number;
+      playPosBeep('bell');
+      const alertBox = document.getElementById('pos-web-order-alert');
+      const alertTxt = document.getElementById('pos-web-order-alert-text');
+      if (alertBox && alertTxt) {
+        alertTxt.textContent = `🔔 ¡NUEVO PEDIDO #${latest.order_number}! Cliente: ${latest.customer_name} · Total: ${formatCOP(latest.total)}`;
+        alertBox.hidden = false;
+      }
+      await syncPOSCatalogAndCarriers();
+    }
+  } catch {}
+}
+
+function setupDispatchMonitorEvents() {
+  document.getElementById('open-dispatch-quick-btn')?.addEventListener('click', async () => {
+    ordersDialog.showModal();
+    await loadOrdersAndKPIs();
+    switchOrdersDialogView('shipday');
+  });
+
+  document.getElementById('pos-web-order-view-btn')?.addEventListener('click', async () => {
+    const alertBox = document.getElementById('pos-web-order-alert');
+    if (alertBox) alertBox.hidden = true;
+    ordersDialog.showModal();
+    await loadOrdersAndKPIs();
+    switchOrdersDialogView('shipday');
+  });
+
+  document.getElementById('pos-web-order-dismiss-btn')?.addEventListener('click', () => {
+    const alertBox = document.getElementById('pos-web-order-alert');
+    if (alertBox) alertBox.hidden = true;
+  });
+
+  document.getElementById('diag-view-shipday')?.addEventListener('click', async (e) => {
+    const carrierBtn = e.target.closest('.btn-settle-driver-carrier');
+    if (carrierBtn) {
+      const cName = carrierBtn.getAttribute('data-carrier-name');
+      if (!confirm(`¿Confirmas que el motorizado "${cName}" entregó todo el efectivo pendiente en la caja?`)) return;
+      carrierBtn.disabled = true;
+      try {
+        const res = await fetch('/api/pos/orders/settle-driver', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ carrier_name: cName }),
+        });
+        const d = await res.json();
+        if (!d.ok) throw new Error(d.error || 'Error');
+        await Promise.all([loadOrdersAndKPIs(), pollDispatchMonitor(), checkCurrentShift()]);
+        switchOrdersDialogView('shipday');
+      } catch (err) {
+        alert(err.message);
+        carrierBtn.disabled = false;
+      }
+      return;
+    }
+
+    const ordBtn = e.target.closest('.btn-settle-driver-order');
+    if (ordBtn) {
+      const oNum = ordBtn.getAttribute('data-order-number');
+      if (!confirm(`¿Confirmas que recibiste en caja el efectivo del domicilio #${oNum}?`)) return;
+      ordBtn.disabled = true;
+      try {
+        const res = await fetch('/api/pos/orders/settle-driver', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ order_number: oNum }),
+        });
+        const d = await res.json();
+        if (!d.ok) throw new Error(d.error || 'Error');
+        await Promise.all([loadOrdersAndKPIs(), pollDispatchMonitor(), checkCurrentShift()]);
+        switchOrdersDialogView('shipday');
+      } catch (err) {
+        alert(err.message);
+        ordBtn.disabled = false;
+      }
+    }
+  });
+
+  pollDispatchMonitor();
+  setInterval(pollDispatchMonitor, 20000);
+}
+
+let posBootedPhase2 = false;
+function bootPOSPhase2() {
+  if (posBootedPhase2) return;
+  posBootedPhase2 = true;
   checkCurrentShift();
   setupShiftEvents();
   setupCustomerAutocomplete();
-});
+  setupBarcodeScannerAndShortcuts();
+  setupDispatchMonitorEvents();
+}
+
+document.addEventListener('DOMContentLoaded', bootPOSPhase2);
 if (document.readyState === 'complete' || document.readyState === 'interactive') {
-  checkCurrentShift();
-  setupShiftEvents();
-  setupCustomerAutocomplete();
+  bootPOSPhase2();
 }
