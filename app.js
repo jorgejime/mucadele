@@ -320,25 +320,152 @@ function changeQuantity(productId, delta) {
   updateCartUI();
 }
 
-function renderCatalog() {
-  const q = searchQuery.trim().toLowerCase();
-  const filtered = catalogData.filter((item) => {
-    const matchesCat = activeCategory === 'todos' || item.category === activeCategory;
-    const matchesSearch = !q || item.name.toLowerCase().includes(q);
-    const stock = Number(item.stock ?? 0);
-    return matchesCat && matchesSearch && stock > 0;
-  });
+function normalizeSearchText(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9.\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
-  if (filtered.length === 0) {
+const QUERY_SYNONYMS = {
+  buchanan: ['buchana', 'buchanans'],
+  buchanans: ['buchana', 'buchanan'],
+  buchanna: ['buchana', 'buchanan'],
+  light: ['ligth', 'litgh'],
+  ligth: ['light'],
+  chivas: ['chiva'],
+  ballantines: ['balantine', 'ballantine'],
+  ballantine: ['balantine'],
+  smirnoff: ['smirnoof'],
+  volt: ['votl'],
+  lucky: ['luky'],
+  something: ['somethin'],
+  reposado: ['reposao'],
+  media: ['375', '375ml'],
+  litro: ['1000', '1000ml', '1l'],
+  garrafa: ['1.75', '1750', '2000'],
+  cerveza: ['cervezas', 'pola', 'birra'],
+  cervezas: ['cerveza', 'pola', 'birra'],
+  pola: ['cerveza', 'cervezas'],
+  polas: ['cerveza', 'cervezas'],
+  birra: ['cerveza', 'cervezas'],
+  whiskey: ['whisky'],
+  wisky: ['whisky'],
+  guaro: ['aguardiente', 'antioqueno', 'amarillo'],
+  aguardiente: ['guaro', 'antioqueno', 'amarillo'],
+  vape: ['vaper', 'vapeador'],
+  vaper: ['vape', 'vapeador'],
+  cigarro: ['cigarrillo', 'cigarrillos'],
+  cigarrillo: ['cigarrillos', 'luky', 'roman', 'marlboro'],
+  gaseosa: ['coca', 'cocacola', 'sprite', 'kola', 'soda', 'bretana'],
+  pasante: ['gaseosa', 'soda', 'bretana', 'agua', 'jugo', 'energizante', 'hielo'],
+  energizante: ['monster', 'speed', 'votl', 'red bull', 'vive'],
+  mecato: ['dorito', 'margarita', 'chicharron', 'mani', 'manimoto'],
+  condon: ['condones', 'today', 'hawaii', 'preservativo'],
+  preservativo: ['condon', 'condones', 'today', 'hawaii'],
+};
+
+function buildProductSearchIndex(product) {
+  const parts = [
+    product.name || '',
+    product.presentation || '',
+    product.category || '',
+    getCategoryLabel(product.category || ''),
+  ];
+  const n = normalizeSearchText(product.name || '');
+
+  if (product.category === 'cervezas') {
+    parts.push('cerveza cervezas pola polas birra fria frias sixpack six pack paca lata botella');
+  } else if (product.category === 'whisky') {
+    parts.push('whisky whiskey wisky whiskies escoces trago botella');
+  } else if (product.category === 'aguardiente-ron') {
+    if (/(antioqu|amarillo|aguardiente|cristal|real)/.test(n)) {
+      parts.push('aguardiente guaro tapa trago');
+    }
+    if (/(ron|caldas|medellin|bacardi|santero|cana|havana|zacapa)/.test(n)) {
+      parts.push('ron rones anejo trago');
+    }
+  } else if (product.category === 'combos') {
+    parts.push('combo combos promo promocion pack');
+  }
+
+  if (/(coca|sprite|kola|soda|bretana|ginger|tonic)/.test(n)) parts.push('gaseosa refresco pasante mezclador');
+  if (/(monster|speed|votl|volt|red bull)/.test(n)) parts.push('energizante pasante');
+  if (/(agua|sporade|gatorade|hidratante|electrolit|hatsu|jugo|hit)/.test(n)) parts.push('bebida hidratante pasante');
+  if (/(vaper|vape|vuse|puff|escencia)/.test(n)) parts.push('vaper vape vapeador cigarrillo electronico');
+  if (/(cigarrillo|luky|roman|marlboro)/.test(n)) parts.push('cigarrillo cigarro tabaco');
+  if (/(vino|merlot|cabernet|cavernet|rosaleda|gato negro|chenet|huerta)/.test(n)) parts.push('vino vinos tinto');
+  if (/(tequila|cuervo|patron|casador|don julio)/.test(n)) parts.push('tequila');
+  if (/(vodka|smirnof|absolut)/.test(n)) parts.push('vodka');
+  if (/(gin|ginebra|tanqueray|beefeater|hendrick|bombay)/.test(n)) parts.push('ginebra gin');
+  if (/(dorito|margarita|chicharron|mani|trident|chicle)/.test(n)) parts.push('mecato snack pasabocas');
+  if (/(today|hawaii|condon)/.test(n)) parts.push('condon condones preservativo');
+  if (/(375|media)/.test(n)) parts.push('media 375');
+  if (/(1000|litro)/.test(n)) parts.push('litro 1000');
+  if (/(six|x6|fourpack)/.test(n)) parts.push('sixpack pack');
+  if (/(x24|x30|paca|x12|x13)/.test(n)) parts.push('paca caja canasta');
+
+  return normalizeSearchText(parts.join(' '));
+}
+
+function getSearchRelevance(product, rawQuery) {
+  const qNorm = normalizeSearchText(rawQuery);
+  if (!qNorm) return 1;
+  const tokens = qNorm.split(' ').filter(Boolean);
+  const nameNorm = normalizeSearchText(product.name || '');
+  const fullIndex = buildProductSearchIndex(product);
+
+  let score = 0;
+  for (const token of tokens) {
+    const variants = [token, ...(QUERY_SYNONYMS[token] || [])];
+    const inName = variants.some((v) => nameNorm.includes(v));
+    if (inName) {
+      score += nameNorm.startsWith(token) ? 10 : 6;
+      continue;
+    }
+    const inIndex = variants.some((v) => fullIndex.includes(v));
+    if (inIndex) {
+      score += 3;
+      continue;
+    }
+    return 0;
+  }
+  return score;
+}
+
+function renderCatalog() {
+  const q = searchQuery.trim();
+  const filtered = catalogData
+    .map((item) => {
+      const stock = Number(item.stock ?? 0);
+      if (stock <= 0) return null;
+      const matchesCat = activeCategory === 'todos' || item.category === activeCategory;
+      if (!matchesCat) return null;
+      const relevance = q ? getSearchRelevance(item, q) : 1;
+      if (relevance <= 0) return null;
+      return { item, relevance };
+    })
+    .filter(Boolean);
+
+  if (q) {
+    filtered.sort((a, b) => b.relevance - a.relevance);
+  }
+
+  const visibleProducts = filtered.map((entry) => entry.item);
+
+  if (visibleProducts.length === 0) {
     productGrid.innerHTML = `<p style="grid-column:1/-1;color:var(--muted);text-align:center;padding:2rem 0;font-size:1.05rem;">${
       catalogData.length === 0
         ? 'Catálogo en actualización. Próximamente nuevos productos disponibles.'
-        : 'Sin resultados para la selección actual.'
+        : 'Sin resultados para tu búsqueda.'
     }</p>`;
     return;
   }
 
-  productGrid.innerHTML = filtered
+  productGrid.innerHTML = visibleProducts
     .map((product) => {
       const qty = getCartQty(product.id);
       const stock = Number(product.stock ?? 24);
