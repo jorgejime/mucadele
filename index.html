@@ -41,7 +41,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=20261221b">
+  <link rel="stylesheet" href="/styles.css?v=20261221c">
 
   <!-- Schema.org JSON-LD Enriquecido para SEO, GEO y Motores de Respuesta IA (AIO) -->
   <script type="application/ld+json">
@@ -159,9 +159,9 @@
     <div class="shell">
       <div class="header-bar">
         <div class="brand">
-          <a href="/" class="brand-link" style="display:inline-flex;align-items:center;text-decoration:none;" title="Mücadele Licores">
-            <img src="/assets/logo-mucadele-transparente.png" alt="Mücadele Licores" class="brand-logo" width="168" height="54" style="height:52px;width:auto;object-fit:contain;display:block;">
-            <h1 class="sr-only" style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;">Mücadele Licores</h1>
+          <a href="/" class="brand-link" title="Mücadele Licores">
+            <img src="/assets/logo-mucadele-transparente.png" alt="Mücadele Licores" class="brand-logo" width="168" height="54">
+            <h1 class="sr-only">Mücadele Licores</h1>
           </a>
         </div>
 
@@ -219,10 +219,14 @@
     </button>
   </div>
 
-  <!-- Modal Checkout Mínimo (Soporta A Domicilio y Recoger en Local sin domicilio) -->
-  <dialog id="cart-dialog" closedby="any" aria-labelledby="cart-dialog-title">
+  <!-- Modal Checkout Mobile-First (Bottom Sheet con footer fijo en zona del pulgar) -->
+  <dialog id="cart-dialog" class="cart-sheet" closedby="any" aria-labelledby="cart-dialog-title">
+    <div class="sheet-handle" aria-hidden="true"></div>
     <div class="modal-head">
-      <h2 id="cart-dialog-title">Tu pedido</h2>
+      <div class="modal-head-title">
+        <h2 id="cart-dialog-title">Tu pedido</h2>
+        <span id="cart-head-count" class="modal-head-count">0 productos</span>
+      </div>
       <button type="button" id="close-cart-btn" class="btn-close" aria-label="Cerrar">✕</button>
     </div>
 
@@ -239,25 +243,27 @@
           </button>
         </div>
 
-        <input
-          type="text"
-          id="customer-name"
-          name="name"
-          autocomplete="name"
-          placeholder="Nombre de quien recibe"
-          aria-label="Nombre de quien recibe"
-          required
-        >
-        <input
-          type="tel"
-          id="customer-phone"
-          name="phone"
-          inputmode="tel"
-          autocomplete="tel"
-          placeholder="Celular"
-          aria-label="Celular"
-          required
-        >
+        <div class="form-row-2">
+          <input
+            type="text"
+            id="customer-name"
+            name="name"
+            autocomplete="name"
+            placeholder="Nombre"
+            aria-label="Nombre de quien recibe"
+            required
+          >
+          <input
+            type="tel"
+            id="customer-phone"
+            name="phone"
+            inputmode="tel"
+            autocomplete="tel"
+            placeholder="Celular"
+            aria-label="Celular"
+            required
+          >
+        </div>
 
         <div id="delivery-address-wrap">
           <input
@@ -272,8 +278,7 @@
         </div>
 
         <div id="pickup-info-wrap" class="pickup-banner" hidden>
-          <strong>Retiro en tienda:</strong><br>
-          Calle 11 # 24-36, Comuna 3, Santa Marta. Listo en 5 minutos en mostrador.
+          <strong>Retiro en tienda:</strong> Calle 11 # 24-36, Comuna 3, Santa Marta. Listo en 5 min.
         </div>
 
         <select id="payment-method" name="paymentMethod" aria-label="Método de pago" required>
@@ -281,21 +286,18 @@
           <option value="nequi">Pago: Nequi / Daviplata</option>
           <option value="card">Pago: Datáfono / Tarjeta</option>
         </select>
-
-        <div class="totals">
-          <div class="totals-line final">
-            <span>Total</span>
-            <span id="summary-total">$0</span>
-          </div>
-        </div>
-
-        <div class="checkout-actions">
-          <button type="submit" id="submit-order-btn" class="cta-primary" style="max-width:100%;">
-            <span id="submit-order-label">Confirmar pedido</span>
-            <span id="pay-btn-amount">$0</span>
-          </button>
-        </div>
       </form>
+    </div>
+
+    <div class="modal-footer">
+      <div class="totals-compact">
+        <span class="totals-compact-label">Total</span>
+        <span id="summary-total" class="totals-compact-value">$0</span>
+      </div>
+      <button type="submit" form="checkout-form" id="submit-order-btn" class="cta-primary modal-cta">
+        <span id="submit-order-label">Confirmar pedido</span>
+        <span id="pay-btn-amount">$0</span>
+      </button>
     </div>
   </dialog>
 
@@ -308,6 +310,6 @@
     <div class="modal-body" id="tracking-dialog-content"></div>
   </dialog>
 
-  <script type="module" src="/app.js?v=20261221b"></script>
+  <script type="module" src="/app.js?v=20261221c"></script>
 </body>
 </html>

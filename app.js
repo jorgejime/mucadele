@@ -178,6 +178,7 @@ function renderCategoryMenu() {
 const cartDialog = document.getElementById('cart-dialog');
 const closeCartBtn = document.getElementById('close-cart-btn');
 const cartItemsContainer = document.getElementById('cart-items-container');
+const cartHeadCount = document.getElementById('cart-head-count');
 const summaryTotal = document.getElementById('summary-total');
 const payBtnAmount = document.getElementById('pay-btn-amount');
 const submitOrderLabel = document.getElementById('submit-order-label');
@@ -361,9 +362,12 @@ function updateCartUI() {
 
   summaryTotal.textContent = formatCOP(total);
   payBtnAmount.textContent = formatCOP(total);
+  if (cartHeadCount) {
+    cartHeadCount.textContent = `${count} ${count === 1 ? 'producto' : 'productos'}`;
+  }
 
   if (cart.length === 0) {
-    cartItemsContainer.innerHTML = `<p style="margin:0;color:var(--muted);font-size:0.98rem;">No hay productos en tu pedido.</p>`;
+    cartItemsContainer.innerHTML = `<p class="cart-empty">No hay productos en tu pedido.</p>`;
     submitOrderBtn.disabled = true;
     return;
   }
@@ -373,14 +377,15 @@ function updateCartUI() {
     .map(
       (item) => `
       <div class="cart-row">
-        <div style="min-width:0;">
-          <div style="font-weight:700;font-size:1rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHTML(item.name)}</div>
-          <div style="color:var(--muted);font-size:0.9rem;font-weight:600;">${formatCOP(item.price * item.quantity)}</div>
+        <img class="cart-row-thumb" src="${getProductImageUrl(item)}" alt="${escapeHTML(item.name)}" loading="lazy">
+        <div class="cart-row-info">
+          <div class="cart-row-name">${escapeHTML(item.name)}</div>
+          <div class="cart-row-price">${formatCOP(item.price * item.quantity)}</div>
         </div>
-        <div class="stepper" style="width:110px;height:40px;flex-shrink:0;">
-          <button type="button" class="step-btn" data-modal-step="${escapeHTML(item.id)}" data-delta="-1">−</button>
+        <div class="stepper cart-row-stepper">
+          <button type="button" class="step-btn" data-modal-step="${escapeHTML(item.id)}" data-delta="-1" aria-label="Quitar">−</button>
           <span class="step-qty">${item.quantity}</span>
-          <button type="button" class="step-btn" data-modal-step="${escapeHTML(item.id)}" data-delta="1">+</button>
+          <button type="button" class="step-btn" data-modal-step="${escapeHTML(item.id)}" data-delta="1" aria-label="Sumar" ${item.quantity >= Number(item.stock ?? 99) ? 'disabled style="opacity:0.35"' : ''}>+</button>
         </div>
       </div>
     `
