@@ -41,7 +41,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=20261221">
+  <link rel="stylesheet" href="/styles.css?v=20261221b">
 
   <!-- Schema.org JSON-LD Enriquecido para SEO, GEO y Motores de Respuesta IA (AIO) -->
   <script type="application/ld+json">
@@ -176,13 +176,25 @@
       </div>
 
       <div class="filters-row">
-        <nav class="filters" aria-label="Categorías">
-          <button type="button" class="filter-btn" data-category="todos" aria-pressed="true">Todo</button>
-          <button type="button" class="filter-btn" data-category="whisky" aria-pressed="false">Whisky</button>
-          <button type="button" class="filter-btn" data-category="aguardiente-ron" aria-pressed="false">Guaro y Ron</button>
-          <button type="button" class="filter-btn" data-category="cervezas" aria-pressed="false">Cervezas y Sixpacks</button>
-          <button type="button" class="filter-btn" data-category="otros" aria-pressed="false">Otros y Pasantes</button>
-        </nav>
+        <div class="category-picker">
+          <button
+            type="button"
+            id="category-trigger-btn"
+            class="category-trigger-btn"
+            popovertarget="category-popover"
+            aria-haspopup="menu"
+            aria-controls="category-popover"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="14" y2="12"/><line x1="4" y1="18" x2="10" y2="18"/></svg>
+            <span id="category-trigger-label">Categorías</span>
+            <svg class="category-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+
+          <div id="category-popover" class="category-popover" popover="auto" role="menu" aria-label="Categorías disponibles">
+            <div id="category-menu-list" class="category-menu-list"></div>
+          </div>
+        </div>
+
         <button type="button" id="toggle-stock-btn" class="toggle-stock-btn" aria-pressed="false" title="Mostrar u ocultar productos agotados">
           <span class="stock-filter-dot" aria-hidden="true"></span>
           <span id="stock-filter-label">Solo disponibles</span>
@@ -296,6 +308,6 @@
     <div class="modal-body" id="tracking-dialog-content"></div>
   </dialog>
 
-  <script type="module" src="/app.js?v=20261221"></script>
+  <script type="module" src="/app.js?v=20261221b"></script>
 </body>
 </html>

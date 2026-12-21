@@ -86,6 +86,94 @@ const ctaPriceBadge = document.getElementById('cta-price-badge');
 
 const toggleStockBtn = document.getElementById('toggle-stock-btn');
 const stockFilterLabel = document.getElementById('stock-filter-label');
+const categoryTriggerBtn = document.getElementById('category-trigger-btn');
+const categoryTriggerLabel = document.getElementById('category-trigger-label');
+const categoryPopover = document.getElementById('category-popover');
+const categoryMenuList = document.getElementById('category-menu-list');
+
+const CATEGORY_LABELS = {
+  todos: 'Todas las categorías',
+  whisky: 'Whisky',
+  'aguardiente-ron': 'Guaro y Ron',
+  cervezas: 'Cervezas y Sixpacks',
+  combos: 'Combos',
+  otros: 'Otros y Pasantes',
+};
+
+const CATEGORY_ORDER = ['whisky', 'aguardiente-ron', 'cervezas', 'combos', 'otros'];
+
+function getCategoryLabel(key) {
+  if (CATEGORY_LABELS[key]) return CATEGORY_LABELS[key];
+  return String(key || 'Otros')
+    .replace(/[-_]+/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function renderCategoryMenu() {
+  if (!categoryMenuList) return;
+
+  // Contar solo productos disponibles (stock > 0), o todos si el usuario activó "Ver todos"
+  const pool = showOutOfStock
+    ? catalogData
+    : catalogData.filter((item) => Number(item.stock ?? 0) > 0);
+
+  const counts = new Map();
+  for (const item of pool) {
+    const cat = item.category || 'otros';
+    counts.set(cat, (counts.get(cat) || 0) + 1);
+  }
+
+  // Ordenar categorías conocidas primero y luego cualquier otra categoría presente con disponibilidad
+  const availableCats = Array.from(counts.keys())
+    .filter((cat) => (counts.get(cat) || 0) > 0)
+    .sort((a, b) => {
+      const ia = CATEGORY_ORDER.indexOf(a);
+      const ib = CATEGORY_ORDER.indexOf(b);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.localeCompare(b);
+    });
+
+  // Si la categoría activa se quedó sin disponibilidad, volver a 'todos'
+  if (activeCategory !== 'todos' && !availableCats.includes(activeCategory)) {
+    activeCategory = 'todos';
+  }
+
+  const options = [
+    { key: 'todos', label: 'Todo disponible', count: pool.length },
+    ...availableCats.map((cat) => ({
+      key: cat,
+      label: getCategoryLabel(cat),
+      count: counts.get(cat) || 0,
+    })),
+  ];
+
+  categoryMenuList.innerHTML = options
+    .map(
+      (opt) => `
+      <button
+        type="button"
+        class="category-option"
+        role="menuitemradio"
+        aria-checked="${activeCategory === opt.key ? 'true' : 'false'}"
+        data-category="${escapeHTML(opt.key)}"
+      >
+        <span class="category-option-name">${escapeHTML(opt.label)}</span>
+        <span class="category-option-count">${opt.count}</span>
+      </button>
+    `
+    )
+    .join('');
+
+  if (categoryTriggerLabel) {
+    categoryTriggerLabel.textContent =
+      activeCategory === 'todos' ? 'Categorías' : getCategoryLabel(activeCategory);
+  }
+  if (categoryTriggerBtn) {
+    categoryTriggerBtn.classList.toggle('is-filtered', activeCategory !== 'todos');
+  }
+}
 
 const cartDialog = document.getElementById('cart-dialog');
 const closeCartBtn = document.getElementById('close-cart-btn');
@@ -140,6 +228,7 @@ async function syncLiveCatalog() {
           };
         })
         .filter(Boolean);
+      renderCategoryMenu();
       renderCatalog();
       updateCartUI();
     }
@@ -320,14 +409,30 @@ cartItemsContainer.addEventListener('click', (event) => {
   changeQuantity(btn.getAttribute('data-modal-step'), Number(btn.getAttribute('data-delta')));
 });
 
-document.querySelectorAll('.filter-btn').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    document.querySelectorAll('.filter-btn').forEach((b) => b.setAttribute('aria-pressed', 'false'));
-    btn.setAttribute('aria-pressed', 'true');
+if (categoryMenuList) {
+  categoryMenuList.addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-category]');
+    if (!btn) return;
     activeCategory = btn.getAttribute('data-category');
+    renderCategoryMenu();
     renderCatalog();
+    if (categoryPopover && typeof categoryPopover.hidePopover === 'function') {
+      try {
+        categoryPopover.hidePopover();
+      } catch {}
+    }
   });
-});
+}
+
+// Fallback de posicionamiento del popover solo en navegadores sin CSS Anchor Positioning
+if (categoryPopover && categoryTriggerBtn && !(window.CSS && CSS.supports('position-anchor', '--a'))) {
+  categoryPopover.addEventListener('beforetoggle', (event) => {
+    if (event.newState !== 'open') return;
+    const rect = categoryTriggerBtn.getBoundingClientRect();
+    categoryPopover.style.top = `${rect.bottom + 8}px`;
+    categoryPopover.style.left = `${Math.max(12, Math.min(rect.left, window.innerWidth - 272))}px`;
+  });
+}
 
 document.getElementById('search-input').addEventListener('input', (event) => {
   searchQuery = event.target.value;
@@ -341,6 +446,7 @@ if (toggleStockBtn) {
     if (stockFilterLabel) {
       stockFilterLabel.textContent = showOutOfStock ? 'Ver todos (inc. agotados)' : 'Solo disponibles';
     }
+    renderCategoryMenu();
     renderCatalog();
   });
 }
@@ -452,6 +558,7 @@ checkoutForm.addEventListener('submit', async (event) => {
   }
 });
 
+renderCategoryMenu();
 renderCatalog();
 updateCartUI();
 syncLiveCatalog();
