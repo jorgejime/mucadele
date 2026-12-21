@@ -73,7 +73,6 @@ document.head.appendChild(ldScript);
 let cart = [];
 let activeCategory = 'todos';
 let searchQuery = '';
-let showOutOfStock = false; // Por defecto solo mostrar productos disponibles (stock > 0)
 let orderMode = 'delivery'; // 'delivery' | 'pickup'
 
 const formatCOP = (value) => `$${Number(value || 0).toLocaleString('es-CO')}`;
@@ -84,8 +83,6 @@ const primaryThumbCta = document.getElementById('primary-thumb-cta');
 const ctaMainText = document.getElementById('cta-main-text');
 const ctaPriceBadge = document.getElementById('cta-price-badge');
 
-const toggleStockBtn = document.getElementById('toggle-stock-btn');
-const stockFilterLabel = document.getElementById('stock-filter-label');
 const categoryTriggerBtn = document.getElementById('category-trigger-btn');
 const categoryTriggerLabel = document.getElementById('category-trigger-label');
 const categoryPopover = document.getElementById('category-popover');
@@ -112,10 +109,7 @@ function getCategoryLabel(key) {
 function renderCategoryMenu() {
   if (!categoryMenuList) return;
 
-  // Contar solo productos disponibles (stock > 0), o todos si el usuario activó "Ver todos"
-  const pool = showOutOfStock
-    ? catalogData
-    : catalogData.filter((item) => Number(item.stock ?? 0) > 0);
+  const pool = catalogData.filter((item) => Number(item.stock ?? 0) > 0);
 
   const counts = new Map();
   for (const item of pool) {
@@ -271,11 +265,8 @@ function renderCatalog() {
   const filtered = catalogData.filter((item) => {
     const matchesCat = activeCategory === 'todos' || item.category === activeCategory;
     const matchesSearch = !q || item.name.toLowerCase().includes(q);
-    const stock = Number(item.stock ?? 24);
-    // Prioridad UX: en exploración por categoría, solo mostrar disponibles para no abrumar con 218 agotados.
-    // Si hay búsqueda explícita por texto o el usuario activó "ver todos", se muestran también los agotados.
-    const matchesStock = showOutOfStock || q.length > 0 || stock > 0;
-    return matchesCat && matchesSearch && matchesStock;
+    const stock = Number(item.stock ?? 0);
+    return matchesCat && matchesSearch && stock > 0;
   });
 
   if (filtered.length === 0) {
@@ -443,18 +434,6 @@ document.getElementById('search-input').addEventListener('input', (event) => {
   searchQuery = event.target.value;
   renderCatalog();
 });
-
-if (toggleStockBtn) {
-  toggleStockBtn.addEventListener('click', () => {
-    showOutOfStock = !showOutOfStock;
-    toggleStockBtn.setAttribute('aria-pressed', showOutOfStock ? 'true' : 'false');
-    if (stockFilterLabel) {
-      stockFilterLabel.textContent = showOutOfStock ? 'Ver todos (inc. agotados)' : 'Solo disponibles';
-    }
-    renderCategoryMenu();
-    renderCatalog();
-  });
-}
 
 primaryThumbCta.addEventListener('click', () => {
   if (cart.length === 0) return;

@@ -176,50 +176,13 @@ body:has(dialog[open]) {
   border-color: var(--text);
 }
 
-/* Fila de Filtros Mobile-First (una sola fila limpia) */
+/* Fila de Filtros Mobile-First */
 .filters-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 0.5rem;
   margin-top: 0.6rem;
-  flex-wrap: nowrap;
-}
-
-.toggle-stock-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  height: 40px;
-  padding: 0 0.8rem;
-  border-radius: 999px;
-  border: 1.5px solid var(--border);
-  background-color: var(--bg);
-  color: var(--muted);
-  font-family: var(--font);
-  font-size: 0.8rem;
-  font-weight: 700;
-  cursor: pointer;
-  white-space: nowrap;
-  flex-shrink: 0;
-  transition: all 0.15s ease;
-}
-
-.toggle-stock-btn:hover {
-  border-color: var(--text);
-  color: var(--text);
-}
-
-.stock-filter-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background-color: #22c55e;
-  display: inline-block;
-}
-
-.toggle-stock-btn[aria-pressed="true"] .stock-filter-dot {
-  background-color: var(--muted);
 }
 
 /* Selector único de Categorías con Popover nativo */
