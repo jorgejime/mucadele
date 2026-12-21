@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/pos.css?v=20261114v3">
+  <link rel="stylesheet" href="/pos.css?v=20261221j">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 </head>
 <body>
@@ -21,101 +21,120 @@
     <div class="pos-brand">
       <img src="/assets/logo-mucadele-transparente.png" alt="Mucadele Licores" class="admin-logo" style="height:36px;width:auto;object-fit:contain;display:block;">
       <span class="pos-badge pos-badge-admin">SUPERADMIN</span>
-      <h1 class="admin-topbar-title">Control Mucadele · Inventario</h1>
+      <h1 class="admin-topbar-title">Administración</h1>
     </div>
 
     <div class="pos-actions">
-      <a href="/clientes" class="btn-outline btn-topbar-link" style="border-color:var(--brand-gold);font-weight:700;">
-        👥 Clientes
-      </a>
-      <a href="/pos" class="btn-outline btn-pos-link btn-topbar-link">
-        🖥️ Caja POS
-      </a>
-      <a href="/manual" class="btn-outline btn-manual-link btn-topbar-link">
-        📖 Manual
-      </a>
+      <a href="/pos" class="btn-outline btn-pos-link btn-topbar-link">Ir al POS</a>
+      <a href="/manual" class="btn-outline btn-manual-link btn-topbar-link">Manual</a>
       <a href="/" class="btn-outline btn-topbar-link">Tienda</a>
       <a href="/api/logout?next=/admin" class="btn-outline btn-topbar-link">Salir</a>
     </div>
   </header>
 
-  <main class="admin-shell">
-    <!-- KPIs de Inventario -->
-    <section class="admin-kpis" aria-label="Resumen de inventario">
-      <div class="admin-kpi-card">
-        <span>Catálogo</span>
-        <strong id="kpi-prod-count">0</strong>
-      </div>
-      <div class="admin-kpi-card">
-        <span>Bodega</span>
-        <strong id="kpi-total-units">0</strong>
-      </div>
-      <div class="admin-kpi-card">
-        <span>Valor Inventario</span>
-        <strong id="kpi-inventory-value" class="admin-kpi-action">$0</strong>
-      </div>
-      <div class="admin-kpi-card">
-        <span>Stock Crítico</span>
-        <strong id="kpi-low-stock" class="admin-kpi-warning">0</strong>
-      </div>
-    </section>
-
-    <!-- Navegación por Pestañas -->
-    <nav class="admin-tabs" role="tablist" aria-label="Secciones de administración">
-      <button type="button" class="admin-tab-btn" role="tab" data-tab="inventory" aria-selected="true">
-        1. Inventario
-      </button>
-      <button type="button" class="admin-tab-btn" role="tab" data-tab="suppliers" aria-selected="false">
-        2. Proveedores y Stock
-      </button>
-      <button type="button" class="admin-tab-btn" role="tab" data-tab="carriers" aria-selected="false">
-        3. Domiciliarios
-      </button>
-      <button type="button" class="admin-tab-btn" role="tab" data-tab="orders" aria-selected="false">
-        4. Ventas y Despacho
-      </button>
-      <button type="button" class="admin-tab-btn" role="tab" data-tab="dian" aria-selected="false">
-        5. 📜 Facturación DIAN
-      </button>
-      <a href="/clientes" class="admin-tab-btn" style="text-decoration:none;display:inline-flex;align-items:center;color:inherit;font-weight:700;">
-        6. 👥 Clientes
-      </a>
-      <button type="button" class="admin-tab-btn" role="tab" data-tab="settings" aria-selected="false">
-        7. ⚙️ Negocio, Cajeros y Alegra
-      </button>
-    </nav>
-
-    <!-- SECCIÓN 1: INVENTARIO Y PRODUCTOS -->
-    <section id="tab-inventory" class="admin-card">
-      <div class="admin-toolbar">
-        <div class="admin-search-group">
-            <input
-              type="search"
-              id="admin-search"
-              class="pos-search admin-search-input"
-              placeholder="Buscar por nombre, código de barras o proveedor..."
-            >
-            <select id="admin-cat-filter" class="btn-outline admin-select-filter">
-              <option value="todos">Todas las categorías</option>
-              <option value="combos">Combos y Six-Packs</option>
-              <option value="whisky">Whisky</option>
-              <option value="aguardiente-ron">Aguardiente y Ron</option>
-              <option value="cervezas">Cervezas y Sixpacks</option>
-              <option value="otros">Tequila, Vodka, Hielo y Pasantes</option>
-            </select>
-          </div>
-          <div class="admin-actions-group">
-            <button type="button" id="open-kardex-btn" class="btn-outline" style="height:42px;font-weight:700;">
-              📜 Kardex Movimientos
-            </button>
-            <button type="button" id="open-invoice-scanner-btn" class="btn-admin-action btn-admin-ai">
-              📸 Llenar con Factura IA
-            </button>
-          <button type="button" id="open-new-product-btn" class="btn-admin-action btn-admin-primary">
-            + Crear Nuevo Producto
+  <main class="admin-shell admin-layout">
+    <!-- Sidebar Lateral Fija en PC / Compacta Apilada en Móvil (Cero scroll horizontal) -->
+    <aside class="admin-sidebar" aria-label="Navegación administrativa">
+      <nav class="admin-tabs" role="tablist" aria-label="Secciones de administración">
+        <div class="admin-nav-group">
+          <span class="admin-nav-label">Operación</span>
+          <button type="button" class="admin-tab-btn" role="tab" data-tab="inventory" aria-selected="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
+            <span>Inventario</span>
+          </button>
+          <button type="button" class="admin-tab-btn" role="tab" data-tab="orders" aria-selected="false">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
+            <span>Ventas y Domicilios</span>
+          </button>
+          <button type="button" class="admin-tab-btn" role="tab" data-tab="carriers" aria-selected="false">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5.5" cy="17.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/><path d="M15 6h3l3 4v7h-1"/><path d="M2 17h1"/><path d="M8 17h7"/><path d="M5 12h7l2-6H8"/></svg>
+            <span>Domiciliarios</span>
           </button>
         </div>
-      </div>
+
+        <div class="admin-nav-group">
+          <span class="admin-nav-label">Abastecimiento</span>
+          <button type="button" class="admin-tab-btn" role="tab" data-tab="suppliers" aria-selected="false">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1" y="3" width="15" height="13"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg>
+            <span>Compras y Proveedores</span>
+          </button>
+        </div>
+
+        <div class="admin-nav-group">
+          <span class="admin-nav-label">Administración</span>
+          <a href="/clientes" class="admin-tab-btn">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <span>Clientes y Cartera</span>
+          </a>
+          <button type="button" class="admin-tab-btn" role="tab" data-tab="dian" aria-selected="false">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+            <span>Facturación DIAN</span>
+          </button>
+          <button type="button" class="admin-tab-btn" role="tab" data-tab="settings" aria-selected="false">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span>Configuración</span>
+          </button>
+        </div>
+      </nav>
+    </aside>
+
+    <div class="admin-content">
+      <!-- KPIs de Inventario -->
+      <section class="admin-kpis" aria-label="Resumen de inventario">
+        <div class="admin-kpi-card">
+          <span>Catálogo</span>
+          <strong id="kpi-prod-count">0</strong>
+        </div>
+        <div class="admin-kpi-card">
+          <span>Bodega</span>
+          <strong id="kpi-total-units">0</strong>
+        </div>
+        <div class="admin-kpi-card">
+          <span>Valor Inventario</span>
+          <strong id="kpi-inventory-value" class="admin-kpi-action">$0</strong>
+        </div>
+        <div class="admin-kpi-card">
+          <span>Stock Crítico</span>
+          <strong id="kpi-low-stock" class="admin-kpi-warning">0</strong>
+        </div>
+      </section>
+
+      <!-- SECCIÓN 1: INVENTARIO Y PRODUCTOS -->
+      <section id="tab-inventory" class="admin-card">
+        <div class="admin-section-top">
+          <div>
+            <h2 class="admin-section-heading">Inventario</h2>
+            <p class="admin-section-sub">Productos, precios de venta y existencias en bodega.</p>
+          </div>
+          <div class="admin-actions-group">
+            <button type="button" id="open-kardex-btn" class="btn-outline admin-btn-secondary" title="Ver historial de entradas, salidas y ajustes de stock">
+              Historial
+            </button>
+            <button type="button" id="open-invoice-scanner-btn" class="btn-outline admin-btn-secondary" title="Subir factura PDF o foto de proveedor para cargar stock automáticamente">
+              Subir factura
+            </button>
+            <button type="button" id="open-new-product-btn" class="btn-admin-action btn-admin-primary">
+              + Nuevo producto
+            </button>
+          </div>
+        </div>
+
+        <div class="admin-filter-bar">
+          <input
+            type="search"
+            id="admin-search"
+            class="pos-search admin-search-input"
+            placeholder="Buscar producto, código de barras o proveedor..."
+          >
+          <select id="admin-cat-filter" class="btn-outline admin-select-filter" aria-label="Filtrar por categoría">
+            <option value="todos">Todas las categorías</option>
+            <option value="combos">Combos y Six-Packs</option>
+            <option value="whisky">Whisky</option>
+            <option value="aguardiente-ron">Aguardiente y Ron</option>
+            <option value="cervezas">Cervezas y Sixpacks</option>
+            <option value="otros">Otros y Pasantes</option>
+          </select>
+        </div>
 
       <div class="admin-table-wrap">
         <table class="admin-table">
@@ -687,6 +706,7 @@
         </div>
       </div>
     </section>
+    </div>
   </main>
 
   <!-- Modal Crear / Editar Producto -->
