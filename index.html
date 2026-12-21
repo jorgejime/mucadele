@@ -41,7 +41,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=20261221g">
+  <link rel="stylesheet" href="/styles.css?v=20261221h">
 
   <!-- Schema.org JSON-LD Enriquecido para SEO, GEO y Motores de Respuesta IA (AIO) -->
   <script type="application/ld+json">
@@ -260,6 +260,17 @@
           >
         </div>
 
+        <input
+          type="text"
+          id="customer-doc"
+          name="customerDoc"
+          inputmode="numeric"
+          autocomplete="off"
+          placeholder="Cédula de ciudadanía (+18)"
+          aria-label="Cédula de ciudadanía"
+          required
+        >
+
         <div id="delivery-address-wrap">
           <input
             type="text"
@@ -322,6 +333,33 @@
     <div class="modal-body" id="tracking-dialog-content"></div>
   </dialog>
 
-  <script type="module" src="/app.js?v=20261221g"></script>
+  <!-- Puerta legal +18 con Cédula (Ley 124 de 1994) -->
+  <dialog id="age-gate-dialog" class="age-gate-sheet" closedby="none" aria-labelledby="age-gate-title">
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <div class="modal-body age-gate-body">
+      <div class="age-gate-badge">+18 · LEY 124 DE 1994</div>
+      <h2 id="age-gate-title" class="age-gate-title">Verifica tu mayoría de edad</h2>
+      <p class="age-gate-desc">
+        Venta exclusiva a mayores de 18 años. Ingresa tu cédula para entrar; se verificará al entregar tu pedido.
+      </p>
+      <form id="age-gate-form" class="form-minimal">
+        <input
+          type="text"
+          id="age-gate-doc"
+          inputmode="numeric"
+          autocomplete="off"
+          placeholder="Número de cédula (CC)"
+          aria-label="Número de cédula"
+          required
+        >
+        <p id="age-gate-error" class="age-gate-error" hidden></p>
+        <button type="submit" class="cta-primary modal-cta" style="justify-content:center;">
+          <span>Soy mayor de 18 años · Entrar</span>
+        </button>
+      </form>
+    </div>
+  </dialog>
+
+  <script type="module" src="/app.js?v=20261221h"></script>
 </body>
 </html>

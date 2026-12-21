@@ -1750,7 +1750,7 @@ function updateDiscountModalPreview() {
 }
 
 function openDiscountModal() {
-  if (window.posUserRole === 'cajero') {
+  if (window.posUserRole !== 'admin') {
     alert('Solo el superadmin puede aplicar descuentos.');
     return;
   }
@@ -1895,22 +1895,29 @@ async function initPOSUserRole() {
       window.posUserRole = data.role || null;
       const adminLink = document.getElementById('pos-admin-nav-link');
       const userBadge = document.getElementById('pos-user-badge');
-      if (data.ok && data.role === 'cajero') {
-        if (adminLink) adminLink.style.display = 'none';
+      if (data.ok && data.role === 'admin') {
+        if (adminLink) {
+          adminLink.hidden = false;
+          adminLink.style.display = '';
+        }
+        if (userBadge) {
+          userBadge.style.display = 'inline-block';
+          userBadge.style.background = '#111';
+          userBadge.textContent = '👑 SUPERADMIN';
+        }
+      } else if (data.ok) {
+        if (adminLink) {
+          adminLink.hidden = true;
+          adminLink.style.display = 'none';
+        }
         const discountBtn = document.getElementById('open-discount-modal-btn');
         if (discountBtn) discountBtn.style.display = 'none';
         const removeDiscountBtnEl = document.getElementById('remove-discount-btn');
         if (removeDiscountBtnEl) removeDiscountBtnEl.style.display = 'none';
         if (userBadge) {
           userBadge.style.display = 'inline-block';
-          userBadge.textContent = `👤 ${data.user || 'CAJERO'} (Solo Ventas)`;
-          userBadge.title = 'Rol: Cajero. Permiso exclusivo para vender y cobrar.';
-        }
-      } else if (data.ok && data.role === 'admin') {
-        if (userBadge) {
-          userBadge.style.display = 'inline-block';
-          userBadge.style.background = '#111';
-          userBadge.textContent = '👑 SUPERADMIN';
+          userBadge.textContent = `👤 ${data.user || 'CAJERO'} (Solo POS)`;
+          userBadge.title = 'Acceso exclusivo al POS. Sin permisos de Administración.';
         }
       }
     }
@@ -2657,7 +2664,7 @@ async function renderLiveDispatchAndDriverCash(shipdayOrders = []) {
               <strong style="margin-left:0.2rem;">#${escapeHTML(d.order_number)}</strong>
             </div>
             <div style="font-size:0.88rem;font-weight:700;margin-top:0.25rem;">
-              👤 ${escapeHTML(d.customer_name)} · 📞 ${escapeHTML(d.customer_phone)}
+              👤 ${escapeHTML(d.customer_name)} · 📞 ${escapeHTML(d.customer_phone)}${d.customer_doc ? ` · 🪪 CC ${escapeHTML(d.customer_doc)}` : ''}
             </div>
             <div style="font-size:0.82rem;color:var(--muted);margin-top:0.15rem;">
               🛵 Motorizado: <strong>${escapeHTML(carrierName)}</strong> · Pago: <strong>${escapeHTML(d.payment_method)}</strong>

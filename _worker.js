@@ -5983,6 +5983,9 @@ async function handleAdminPurchaseOrders(request, env) {
 async function handleAdminCarriers(request, env) {
   const user = await verifySession(request, env);
   if (!user) return jsonResponse({ ok: false, error: 'No autorizado.' }, 401);
+  if (request.method !== 'GET' && !isAdminUser(user)) {
+    return jsonResponse({ ok: false, error: 'Solo el superadmin puede modificar domiciliarios.' }, 403);
+  }
 
   const shipdayHeaders = getShipdayHeaders(env);
   const url = new URL(request.url);
@@ -6185,6 +6188,9 @@ async function handleAdminCarriers(request, env) {
 async function handleAdminCustomers(request, env) {
   const user = await verifySession(request, env);
   if (!user) return jsonResponse({ ok: false, error: 'No autorizado.' }, 401);
+  if (!isAdminUser(user)) {
+    return jsonResponse({ ok: false, error: 'Acceso restringido al superadmin.' }, 403);
+  }
 
   if (!env || !env.DB) {
     return jsonResponse({ ok: false, error: 'Base de datos D1 no disponible.' }, 500);
@@ -7527,6 +7533,7 @@ async function handleOrderPost(request, env) {
     customerEmail,
     customerAddress,
     customerDoc = '',
+    ageConfirmed = false,
     neighborhood,
     deliveryInstruction,
     paymentMethod: rawPaymentMethod = 'efectivo',
@@ -7577,6 +7584,15 @@ async function handleOrderPost(request, env) {
   if (!resolvedName || !resolvedPhone || !resolvedAddress || !Array.isArray(items) || items.length === 0) {
     return jsonResponse(
       { ok: false, error: 'Faltan datos obligatorios del cliente o el carrito está vacío.' },
+      400
+    );
+  }
+
+  // Cumplimiento Ley 124 de 1994 (+18): todo comprador web debe registrar cédula válida
+  const cleanCustomerDocWeb = String(customerDoc || '').replace(/\D/g, '');
+  if (!fromPos && (cleanCustomerDocWeb.length < 6 || cleanCustomerDocWeb.length > 12 || !ageConfirmed)) {
+    return jsonResponse(
+      { ok: false, error: 'Se requiere cédula de ciudadanía válida (+18, Ley 124 de 1994) para comprar licores.' },
       400
     );
   }
@@ -9490,7 +9506,7 @@ async function handlePosDispatchMonitor(request, env) {
   await ensurePhase1Schema(env);
 
   const ordersRes = await env.DB.prepare(
-    `SELECT order_number, shipday_order_id, order_type, customer_name, customer_phone, customer_address,
+    `SELECT order_number, shipday_order_id, order_type, customer_name, customer_phone, customer_doc, customer_address,
             payment_method, total, delivery_fee, carrier_id, carrier_name, tracking_link, items_json,
             created_at, payment_status, payment_details, order_state, driver_cash_status, driver_settled_at
      FROM orders
@@ -9691,7 +9707,7 @@ async function handlePosApproveDispatch(request, env) {
       '[DOMICILIO APROBADO EN CAJA]',
       `Pago: ${payLabel} | Total COP $${Number(ord.total || 0).toLocaleString('es-CO')}`,
       payDetails.deliveryInstruction ? String(payDetails.deliveryInstruction) : '',
-      'Verificar mayoría de edad (+18).',
+      ord.customer_doc ? `Verificar CC ${ord.customer_doc} física (+18).` : 'Verificar mayoría de edad (+18).',
     ]
       .filter(Boolean)
       .join(' · ');

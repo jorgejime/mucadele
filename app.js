@@ -181,11 +181,80 @@ const submitOrderBtn = document.getElementById('submit-order-btn');
 const deliveryAddressWrap = document.getElementById('delivery-address-wrap');
 const pickupInfoWrap = document.getElementById('pickup-info-wrap');
 const customerAddressInput = document.getElementById('customer-address');
+const customerDocInput = document.getElementById('customer-doc');
 const paymentMethodSelect = document.getElementById('payment-method');
 const cashChangeWrap = document.getElementById('cash-change-wrap');
 const cashQuickChips = document.getElementById('cash-quick-chips');
 const cashTenderedInput = document.getElementById('cash-tendered');
 const cashChangeHint = document.getElementById('cash-change-hint');
+
+const ageGateDialog = document.getElementById('age-gate-dialog');
+const ageGateForm = document.getElementById('age-gate-form');
+const ageGateDocInput = document.getElementById('age-gate-doc');
+const ageGateError = document.getElementById('age-gate-error');
+
+const AGE_DOC_STORAGE_KEY = 'mucadele_buyer_cc';
+
+function normalizeDocNumber(val) {
+  return String(val || '').replace(/\D/g, '').slice(0, 12);
+}
+
+function isValidColombianDoc(val) {
+  const clean = normalizeDocNumber(val);
+  return clean.length >= 6 && clean.length <= 12;
+}
+
+function initBuyerAgeGate() {
+  let savedDoc = '';
+  try {
+    savedDoc = normalizeDocNumber(localStorage.getItem(AGE_DOC_STORAGE_KEY) || '');
+  } catch {}
+
+  if (isValidColombianDoc(savedDoc)) {
+    if (customerDocInput && !customerDocInput.value) customerDocInput.value = savedDoc;
+  } else if (ageGateDialog) {
+    try {
+      ageGateDialog.showModal();
+    } catch {}
+  }
+
+  if (ageGateDocInput) {
+    ageGateDocInput.addEventListener('input', () => {
+      ageGateDocInput.value = normalizeDocNumber(ageGateDocInput.value);
+      if (ageGateError) ageGateError.hidden = true;
+    });
+  }
+
+  if (customerDocInput) {
+    customerDocInput.addEventListener('input', () => {
+      customerDocInput.value = normalizeDocNumber(customerDocInput.value);
+    });
+  }
+
+  if (ageGateDialog) {
+    ageGateDialog.addEventListener('cancel', (e) => e.preventDefault());
+  }
+
+  if (ageGateForm) {
+    ageGateForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const doc = normalizeDocNumber(ageGateDocInput?.value || '');
+      if (!isValidColombianDoc(doc)) {
+        if (ageGateError) {
+          ageGateError.textContent = 'Ingresa un número de cédula válido (entre 6 y 12 dígitos).';
+          ageGateError.hidden = false;
+        }
+        ageGateDocInput?.focus();
+        return;
+      }
+      try {
+        localStorage.setItem(AGE_DOC_STORAGE_KEY, doc);
+      } catch {}
+      if (customerDocInput) customerDocInput.value = doc;
+      ageGateDialog?.close();
+    });
+  }
+}
 
 let cashTenderedAmount = null; // null => pago exacto
 
@@ -672,6 +741,15 @@ checkoutForm.addEventListener('submit', async (event) => {
 
   const customerName = document.getElementById('customer-name').value.trim();
   const customerPhone = document.getElementById('customer-phone').value.trim();
+  const customerDoc = normalizeDocNumber(customerDocInput?.value || '');
+  if (!isValidColombianDoc(customerDoc)) {
+    alert('Ingresa un número de cédula válido (+18, entre 6 y 12 dígitos) para completar tu pedido.');
+    customerDocInput?.focus();
+    return;
+  }
+  try {
+    localStorage.setItem(AGE_DOC_STORAGE_KEY, customerDoc);
+  } catch {}
   const customerAddress =
     orderMode === 'pickup'
       ? 'Retiro en Local · Calle 11 # 24-36'
@@ -713,6 +791,8 @@ checkoutForm.addEventListener('submit', async (event) => {
         orderType: orderMode,
         customerName,
         customerPhone,
+        customerDoc,
+        ageConfirmed: true,
         customerAddress,
         paymentMethod,
         paymentDetails,
@@ -833,6 +913,10 @@ checkoutForm.addEventListener('submit', async (event) => {
     await syncLiveCatalog();
     renderCatalog();
     checkoutForm.reset();
+    try {
+      const savedDoc = normalizeDocNumber(localStorage.getItem(AGE_DOC_STORAGE_KEY) || '');
+      if (customerDocInput && savedDoc) customerDocInput.value = savedDoc;
+    } catch {}
     updateCartUI();
   } catch (err) {
     alert(err.message);
@@ -842,6 +926,7 @@ checkoutForm.addEventListener('submit', async (event) => {
   }
 });
 
+initBuyerAgeGate();
 renderCategoryMenu();
 renderCatalog();
 updateCartUI();
