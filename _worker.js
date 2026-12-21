@@ -7806,8 +7806,11 @@ async function handleOrderPost(request, env) {
   else if (paymentMethod === 'credito') paymentLabel = `A CRÉDITO [PENDIENTE] · Doc/Tel: ${customerDoc || resolvedPhone}`;
   else if (paymentMethod === 'otros') paymentLabel = `Otros: ${paymentDetails?.concept || 'Varios'}`;
 
-  // Enriquecer paymentDetails con descuento autorizado si existe
+  // Enriquecer paymentDetails con descuento autorizado e instrucciones de pago/vueltos
   const enrichedPaymentDetails = typeof paymentDetails === 'object' && paymentDetails !== null ? { ...paymentDetails } : {};
+  if (deliveryInstruction && String(deliveryInstruction).trim()) {
+    enrichedPaymentDetails.deliveryInstruction = String(deliveryInstruction).trim();
+  }
   if (appliedDiscount > 0) {
     enrichedPaymentDetails.discount = {
       amount: appliedDiscount,
@@ -7876,8 +7879,11 @@ async function handleOrderPost(request, env) {
     }
   }
 
-  // Aislamiento total: NUNCA enviar a Shipday ventas de mostrador (pos_counter) ni retiros en tienda (pickup)
+  // Compuerta de control de riesgo: NUNCA enviar automáticamente a Shipday ventas de mostrador,
+  // retiros en tienda ni pedidos web nuevos (deben ser aprobados / validados en caja POS primero).
+  const isWebDelivery = !fromPos && orderType === 'delivery';
   const shouldSendToShipday =
+    !isWebDelivery &&
     !skipShipday &&
     !isNoDelivery &&
     Number(storeSettings.shipday_enabled) === 1 &&
@@ -7890,7 +7896,13 @@ async function handleOrderPost(request, env) {
         ? 'COMPLETED_AT_COUNTER'
         : orderType === 'pickup'
         ? 'READY_TO_PICKUP'
+        : isWebDelivery
+        ? paymentMethod === 'transferencia'
+          ? 'PENDING_PAYMENT'
+          : 'PENDING_APPROVAL'
         : 'PENDING_DISPATCH';
+    const effectivePaymentStatus = isWebDelivery ? 'pending' : paymentStatus;
+    const effectiveDriverCashStatus = isWebDelivery ? 'na' : driverCashStatus;
     const deliveredAt = orderType === 'pos_counter' ? bogotaNow : null;
 
     if (env && env.DB) {
@@ -7915,13 +7927,13 @@ async function handleOrderPost(request, env) {
             null,
             JSON.stringify(orderItems),
             bogotaNow,
-            paymentStatus,
+            effectivePaymentStatus,
             JSON.stringify(enrichedPaymentDetails),
             String(customerDoc || '').trim(),
             localState,
             deliveredAt,
             activeShiftId,
-            driverCashStatus
+            effectiveDriverCashStatus
           )
           .run();
       } catch (err) {
@@ -7946,8 +7958,14 @@ async function handleOrderPost(request, env) {
       expectedDeliveryTime,
       customerAddress: fullAddress,
       paymentMethod,
-      paymentStatus,
-      paymentDetails,
+      paymentStatus: effectivePaymentStatus,
+      paymentDetails: enrichedPaymentDetails,
+      paymentInfo: {
+        storeName: storeSettings.store_name || 'Mucadele Licores',
+        nequiNumber: storeSettings.nequi_number || '',
+        daviplataNumber: storeSettings.daviplata_number || '',
+        bankAccountInfo: storeSettings.bank_account_info || '',
+      },
       customerDoc,
       shiftId: activeShiftId,
       items: orderItems,
@@ -9477,28 +9495,50 @@ async function handlePosDispatchMonitor(request, env) {
             created_at, payment_status, payment_details, order_state, driver_cash_status, driver_settled_at
      FROM orders
      WHERE order_type IN ('delivery', 'pickup')
+       AND order_state != 'CANCELLED'
        AND (order_state NOT IN ('ORDER_DELIVERED', 'COMPLETED_AT_COUNTER') OR driver_cash_status = 'pending_driver')
      ORDER BY created_at DESC LIMIT 40`
   ).all();
 
-  const list = (ordersRes.results || []).map((o) => {
+  // Contar historial de pedidos entregados por teléfono para semáforo Nuevo vs Recurrente
+  const rawOrders = ordersRes.results || [];
+  const phoneHistoryMap = new Map();
+  try {
+    const histRes = await env.DB.prepare(
+      `SELECT customer_phone, COUNT(*) as cnt
+       FROM orders
+       WHERE order_state IN ('ORDER_DELIVERED', 'COMPLETED_AT_COUNTER')
+       GROUP BY customer_phone`
+    ).all();
+    for (const r of histRes.results || []) {
+      const clean = String(r.customer_phone || '').replace(/\D/g, '').slice(-10);
+      if (clean) phoneHistoryMap.set(clean, (phoneHistoryMap.get(clean) || 0) + Number(r.cnt || 0));
+    }
+  } catch {}
+
+  const list = rawOrders.map((o) => {
     let items = [];
     try { items = JSON.parse(o.items_json || '[]'); } catch {}
+    let paymentDetailsObj = {};
+    try { paymentDetailsObj = JSON.parse(o.payment_details || '{}') || {}; } catch {}
     let cashToCollect = 0;
     if (o.driver_cash_status === 'pending_driver') {
       if (o.payment_method === 'efectivo') {
         cashToCollect = Number(o.total || 0);
       } else if (o.payment_method === 'combinado') {
-        try {
-          const det = JSON.parse(o.payment_details || '{}');
-          const cashPart = (det.split || []).find((s) => s.method === 'efectivo');
-          cashToCollect = Number(cashPart?.amount || 0);
-        } catch {}
+        const cashPart = (paymentDetailsObj.split || []).find((s) => s.method === 'efectivo');
+        cashToCollect = Number(cashPart?.amount || 0);
       }
     }
+    const cleanPhone = String(o.customer_phone || '').replace(/\D/g, '').slice(-10);
+    const previousOrdersCount = cleanPhone ? (phoneHistoryMap.get(cleanPhone) || 0) : 0;
     return {
       ...o,
       items,
+      payment_details_obj: paymentDetailsObj,
+      delivery_instruction: paymentDetailsObj.deliveryInstruction || '',
+      previous_orders_count: previousOrdersCount,
+      is_returning_customer: previousOrdersCount > 0,
       cash_to_collect: cashToCollect,
     };
   });
@@ -9587,6 +9627,283 @@ async function handlePosSettleDriver(request, env) {
   }
 
   return jsonResponse({ ok: true, carrier_name: carrierName, settled_at: nowStr, message: `Efectivo de ${carrierName} recibido en caja.` });
+}
+
+// --- Aprobación en Caja y Despacho a Shipday (/api/pos/orders/approve-dispatch) ---
+async function handlePosApproveDispatch(request, env) {
+  const user = await verifySession(request, env);
+  if (!user) return jsonResponse({ ok: false, error: 'No autorizado.' }, 401);
+  if (request.method !== 'POST') return jsonResponse({ ok: false, error: 'Method Not Allowed' }, 405);
+  if (!env || !env.DB) return jsonResponse({ ok: false, error: 'Base de datos no disponible.' }, 500);
+  await ensurePhase1Schema(env);
+
+  const body = await request.json().catch(() => ({}));
+  const orderNumber = String(body.order_number || '').trim();
+  if (!orderNumber) return jsonResponse({ ok: false, error: 'Indique order_number.' }, 400);
+
+  const ord = await env.DB.prepare('SELECT * FROM orders WHERE order_number = ? LIMIT 1').bind(orderNumber).first();
+  if (!ord) return jsonResponse({ ok: false, error: 'Pedido no encontrado.' }, 404);
+  if (!['PENDING_PAYMENT', 'PENDING_APPROVAL', 'PENDING_DISPATCH'].includes(ord.order_state)) {
+    return jsonResponse({ ok: false, error: `El pedido #${orderNumber} ya fue procesado (${ord.order_state}).` }, 400);
+  }
+
+  const storeSettings = await getStoreSettings(env);
+  let items = [];
+  try { items = JSON.parse(ord.items_json || '[]'); } catch {}
+  let payDetails = {};
+  try { payDetails = JSON.parse(ord.payment_details || '{}') || {}; } catch {}
+
+  const isCash = ord.payment_method === 'efectivo';
+  const isTransfer = ord.payment_method === 'transferencia';
+  const nextPaymentStatus = isTransfer ? 'paid' : 'pending';
+  const nextDriverCashStatus = isCash ? 'pending_driver' : 'na';
+  const nowStr = getBogotaNowTimestamp();
+
+  let targetCarrierId = FALLBACK_CARRIER_ID;
+  let targetCarrierName = 'Motorizado Mucadele';
+  try {
+    const defCarrier = await env.DB.prepare('SELECT id, name FROM carriers WHERE is_default = 1 LIMIT 1').first();
+    if (defCarrier && defCarrier.id) {
+      targetCarrierId = Number(defCarrier.id);
+      targetCarrierName = defCarrier.name;
+    }
+  } catch {}
+
+  let shipdayOrderId = null;
+  let trackingLink = null;
+  let assigned = false;
+  let finalCarrierId = null;
+  let finalCarrierName = null;
+  let finalOrderState = 'DISPATCHED_LOCAL';
+
+  if (Number(storeSettings.shipday_enabled) === 1 && env.SHIPDAY_API_KEY) {
+    const nowBogota = new Date(Date.now() - 5 * 60 * 60 * 1000);
+    const eta = new Date(nowBogota.getTime() + 25 * 60 * 1000);
+    const expectedDeliveryDate = eta.toISOString().slice(0, 10);
+    const expectedDeliveryTime = eta.toISOString().slice(11, 19);
+
+    const payLabel = isCash
+      ? 'Efectivo'
+      : isTransfer
+      ? 'Transferencia / Bre-B (VERIFICADA EN CAJA)'
+      : 'Datáfono';
+    const combinedInstructions = [
+      '[DOMICILIO APROBADO EN CAJA]',
+      `Pago: ${payLabel} | Total COP $${Number(ord.total || 0).toLocaleString('es-CO')}`,
+      payDetails.deliveryInstruction ? String(payDetails.deliveryInstruction) : '',
+      'Verificar mayoría de edad (+18).',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    const headers = {
+      Authorization: `Basic ${env.SHIPDAY_API_KEY}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    };
+
+    try {
+      const insertResp = await fetch(`${SHIPDAY_API_URL}/orders`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          orderNumber,
+          customerName: ord.customer_name,
+          customerAddress: ord.customer_address,
+          customerEmail: 'cliente@mucadele.com',
+          customerPhoneNumber: normalizeColombianPhone(ord.customer_phone),
+          restaurantName: STORE_CONFIG.name,
+          restaurantAddress: storeSettings.store_address || STORE_CONFIG.address,
+          restaurantPhoneNumber: STORE_CONFIG.phoneNumber,
+          pickupLatitude: STORE_CONFIG.latitude,
+          pickupLongitude: STORE_CONFIG.longitude,
+          expectedDeliveryDate,
+          expectedDeliveryTime,
+          deliveryInstruction: combinedInstructions,
+          orderItem: items.map((it) => ({
+            name: it.name,
+            unitPrice: Number(it.unitPrice ?? it.price ?? 0),
+            quantity: Number(it.quantity || 1),
+          })),
+          totalOrderCost: Number(ord.total || 0),
+          deliveryFee: Number(ord.delivery_fee || 0),
+          tips: 0,
+          tax: 0,
+          discountAmount: 0,
+          paymentMethod: isCash ? 'cash' : 'credit_card',
+        }),
+      });
+      const insertData = await insertResp.json().catch(() => ({}));
+      if (insertResp.ok && insertData.success !== false) {
+        shipdayOrderId = insertData.orderId || insertData.id || null;
+        trackingLink = insertData.trackingLink || null;
+        finalOrderState = 'CREATED';
+
+        if (shipdayOrderId && targetCarrierId) {
+          try {
+            const assignResp = await fetch(`${SHIPDAY_API_URL}/orders/assign/${shipdayOrderId}/${targetCarrierId}`, {
+              method: 'PUT',
+              headers,
+            });
+            if (assignResp.ok) {
+              assigned = true;
+              finalCarrierId = targetCarrierId;
+              finalCarrierName = targetCarrierName;
+              finalOrderState = 'ASSIGNED';
+            }
+          } catch {}
+        }
+      }
+    } catch (err) {
+      console.error('Error despachando orden aprobada a Shipday:', err);
+    }
+  }
+
+  payDetails.approvedBy = user.username;
+  payDetails.approvedAt = nowStr;
+
+  await env.DB.prepare(
+    `UPDATE orders
+     SET shipday_order_id = COALESCE(?, shipday_order_id),
+         tracking_link = COALESCE(?, tracking_link),
+         carrier_id = COALESCE(?, carrier_id),
+         carrier_name = COALESCE(?, carrier_name),
+         order_state = ?,
+         payment_status = ?,
+         driver_cash_status = ?,
+         payment_details = ?
+     WHERE order_number = ?`
+  )
+    .bind(
+      shipdayOrderId ? String(shipdayOrderId) : null,
+      trackingLink,
+      finalCarrierId,
+      finalCarrierName,
+      finalOrderState,
+      nextPaymentStatus,
+      nextDriverCashStatus,
+      JSON.stringify(payDetails),
+      orderNumber
+    )
+    .run();
+
+  return jsonResponse({
+    ok: true,
+    order_number: orderNumber,
+    order_state: finalOrderState,
+    shipday_order_id: shipdayOrderId,
+    assigned,
+    carrier_name: finalCarrierName,
+    tracking_link: trackingLink,
+    message: shipdayOrderId
+      ? `Pedido #${orderNumber} aprobado y enviado a Shipday.`
+      : `Pedido #${orderNumber} aprobado para despacho local.`,
+  });
+}
+
+// --- Cancelación de Pedido Web y Devolución Automática de Stock (/api/pos/orders/cancel) ---
+async function handlePosCancelOrder(request, env) {
+  const user = await verifySession(request, env);
+  if (!user) return jsonResponse({ ok: false, error: 'No autorizado.' }, 401);
+  if (request.method !== 'POST') return jsonResponse({ ok: false, error: 'Method Not Allowed' }, 405);
+  if (!env || !env.DB) return jsonResponse({ ok: false, error: 'Base de datos no disponible.' }, 500);
+  await ensurePhase1Schema(env);
+
+  const body = await request.json().catch(() => ({}));
+  const orderNumber = String(body.order_number || '').trim();
+  const reason = String(body.reason || 'Cancelado en caja antes de despacho').trim();
+  if (!orderNumber) return jsonResponse({ ok: false, error: 'Indique order_number.' }, 400);
+
+  const ord = await env.DB.prepare('SELECT * FROM orders WHERE order_number = ? LIMIT 1').bind(orderNumber).first();
+  if (!ord) return jsonResponse({ ok: false, error: 'Pedido no encontrado.' }, 404);
+  if (ord.order_state === 'CANCELLED') {
+    return jsonResponse({ ok: false, error: `El pedido #${orderNumber} ya está cancelado.` }, 400);
+  }
+  if (ord.order_state === 'ORDER_DELIVERED') {
+    return jsonResponse({ ok: false, error: `No se puede cancelar un pedido ya entregado.` }, 400);
+  }
+
+  let items = [];
+  try { items = JSON.parse(ord.items_json || '[]'); } catch {}
+  let payDetails = {};
+  try { payDetails = JSON.parse(ord.payment_details || '{}') || {}; } catch {}
+
+  const restoreMap = new Map();
+  if (items.length > 0) {
+    const ids = items.map((i) => i.id).filter(Boolean);
+    if (ids.length > 0) {
+      const ph = ids.map(() => '?').join(', ');
+      const prodRes = await env.DB.prepare(`SELECT id, name, stock, kit_items_json FROM products WHERE id IN (${ph})`)
+        .bind(...ids)
+        .all();
+      const prodMap = new Map((prodRes.results || []).map((p) => [p.id, p]));
+      for (const it of items) {
+        const p = prodMap.get(it.id);
+        const qty = Number(it.quantity || 0);
+        if (!p || qty <= 0) continue;
+        const kit = parseKitItems(p.kit_items_json);
+        if (kit.length > 0) {
+          for (const c of kit) {
+            const add = qty * Number(c.qty || 1);
+            restoreMap.set(c.product_id, (restoreMap.get(c.product_id) || 0) + add);
+          }
+        } else {
+          restoreMap.set(p.id, (restoreMap.get(p.id) || 0) + qty);
+        }
+      }
+    }
+  }
+
+  const nowStr = getBogotaNowTimestamp();
+  const stmts = [];
+  const kardexEntries = [];
+  for (const [physId, addQty] of restoreMap.entries()) {
+    const cur = await env.DB.prepare('SELECT id, name, stock FROM products WHERE id = ?').bind(physId).first();
+    if (!cur) continue;
+    const prevStock = Number(cur.stock || 0);
+    const nextStock = prevStock + addQty;
+    stmts.push(
+      env.DB.prepare('UPDATE products SET stock = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').bind(nextStock, physId)
+    );
+    kardexEntries.push({
+      product_id: physId,
+      product_name: cur.name,
+      movement_type: 'cancel_return',
+      qty_delta: addQty,
+      stock_before: prevStock,
+      stock_after: nextStock,
+      reference_id: orderNumber,
+      notes: reason,
+      username: user.username,
+    });
+  }
+
+  payDetails.cancelledBy = user.username;
+  payDetails.cancelledAt = nowStr;
+  payDetails.cancelReason = reason;
+
+  stmts.push(
+    env.DB.prepare(
+      `UPDATE orders
+       SET order_state = 'CANCELLED',
+           payment_status = 'cancelled',
+           driver_cash_status = 'na',
+           payment_details = ?
+       WHERE order_number = ?`
+    ).bind(JSON.stringify(payDetails), orderNumber)
+  );
+
+  await env.DB.batch(stmts);
+  if (kardexEntries.length > 0) {
+    await recordInventoryMovements(env, kardexEntries);
+  }
+
+  return jsonResponse({
+    ok: true,
+    order_number: orderNumber,
+    restored_items: restoreMap.size,
+    message: `Pedido #${orderNumber} cancelado y stock devuelto al inventario.`,
+  });
 }
 
 export default {
@@ -9691,6 +10008,14 @@ export default {
 
     if (path === '/api/pos/orders/settle-driver') {
       return handlePosSettleDriver(request, env);
+    }
+
+    if (path === '/api/pos/orders/approve-dispatch') {
+      return handlePosApproveDispatch(request, env);
+    }
+
+    if (path === '/api/pos/orders/cancel') {
+      return handlePosCancelOrder(request, env);
     }
 
     if (path === '/api/shipping/estimate') {

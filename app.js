@@ -626,18 +626,70 @@ checkoutForm.addEventListener('submit', async (event) => {
           </div>
         </div>
       `;
+    } else if (data.orderState === 'PENDING_PAYMENT') {
+      const pInfo = data.paymentInfo || {};
+      const keyNumber = pInfo.nequiNumber || pInfo.daviplataNumber || '301 515 3867';
+      const cleanKey = String(keyNumber).replace(/\s+/g, '');
+      const bankExtra = pInfo.bankAccountInfo
+        ? `<div style="font-size:0.86rem;color:var(--muted);margin-top:0.3rem;">${escapeHTML(pInfo.bankAccountInfo)}</div>`
+        : '';
+
+      trackingDialogContent.innerHTML = `
+        <div style="display:grid;gap:0.95rem;">
+          <div>
+            <div style="font-size:0.84rem;color:var(--warning);font-weight:800;letter-spacing:0.02em;">ESPERANDO TRANSFERENCIA / BRE-B</div>
+            <div style="font-size:1.35rem;font-weight:800;margin-top:0.2rem;">Orden #${escapeHTML(data.orderNumber)}</div>
+            <div style="font-size:0.92rem;color:var(--muted);margin-top:0.35rem;line-height:1.45;">
+              Transfiere el valor exacto para despachar tu pedido de inmediato:
+            </div>
+          </div>
+          <div style="background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:0.95rem;display:grid;gap:0.55rem;">
+            <div style="display:flex;justify-content:space-between;align-items:baseline;">
+              <span style="font-size:0.86rem;color:var(--muted);font-weight:600;">Valor a transferir</span>
+              <strong style="font-size:1.25rem;color:var(--action);">${formatCOP(data.totalOrderCost)}</strong>
+            </div>
+            <div style="border-top:1px solid var(--border);padding-top:0.55rem;">
+              <div style="font-size:0.8rem;color:var(--muted);font-weight:600;">Llave Bre-B / Nequi / Daviplata</div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;margin-top:0.2rem;">
+                <strong style="font-size:1.1rem;letter-spacing:0.02em;">${escapeHTML(keyNumber)}</strong>
+                <button type="button" id="copy-breb-btn" class="cash-chip" data-copy-value="${escapeHTML(cleanKey)}">Copiar</button>
+              </div>
+              <div style="font-size:0.84rem;color:var(--text);font-weight:600;margin-top:0.2rem;">Titular: ${escapeHTML(pInfo.storeName || 'Mucadele Licores')}</div>
+              ${bankExtra}
+            </div>
+          </div>
+          <div style="font-size:0.86rem;color:var(--muted);line-height:1.45;">
+            Destino: <strong style="color:var(--text);">${escapeHTML(data.customerAddress)}</strong><br>
+            En cuanto verifiquemos tu pago en cuenta, asignamos el motorizado.
+          </div>
+        </div>
+      `;
+
+      const copyBtn = document.getElementById('copy-breb-btn');
+      if (copyBtn) {
+        copyBtn.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(copyBtn.getAttribute('data-copy-value') || cleanKey);
+            copyBtn.textContent = 'Copiado ✓';
+          } catch {}
+        });
+      }
     } else {
       const trackingUrl = sanitizeUrl(data.trackingLink);
+      const instr = data.paymentDetails?.deliveryInstruction || '';
       trackingDialogContent.innerHTML = `
-        <div style="display:grid;gap:1.1rem;">
+        <div style="display:grid;gap:1rem;">
           <div>
-            <div style="font-size:0.9rem;color:var(--muted);font-weight:600;">Orden #${escapeHTML(data.orderNumber)}</div>
-            <div style="font-size:1.25rem;font-weight:800;margin-top:0.25rem;">
-              ${data.assigned ? `Asignado a ${escapeHTML(data.assignedCarrierName || 'Motorizado')}` : 'Pedido recibido en Mucadele'}
+            <div style="font-size:0.84rem;color:var(--action);font-weight:800;">PEDIDO RECIBIDO EN MUCADELE</div>
+            <div style="font-size:1.35rem;font-weight:800;margin-top:0.2rem;">Orden #${escapeHTML(data.orderNumber)}</div>
+            <div style="font-size:0.94rem;color:var(--muted);margin-top:0.35rem;line-height:1.45;">
+              Destino: <strong style="color:var(--text);">${escapeHTML(data.customerAddress)}</strong><br>
+              Total a pagar: <strong style="color:var(--text);">${formatCOP(data.totalOrderCost)}</strong>
+              ${instr ? `<br>${escapeHTML(instr)}` : ''}
             </div>
-            <div style="font-size:0.98rem;color:var(--muted);margin-top:0.35rem;line-height:1.45;">
-              Destino: ${escapeHTML(data.customerAddress)}<br>Total a pagar: <strong style="color:var(--text);">${formatCOP(data.totalOrderCost)}</strong>
-            </div>
+          </div>
+          <div style="background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:0.8rem 0.95rem;font-size:0.88rem;color:var(--text);line-height:1.4;">
+            Estamos validando tu pedido en caja para despachar al motorizado.
           </div>
           ${
             trackingUrl

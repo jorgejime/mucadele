@@ -2621,18 +2621,34 @@ async function renderLiveDispatchAndDriverCash(shipdayOrders = []) {
       const carrierName = sd?.carrier?.name || d.carrier_name || 'Por asignar';
       const shipdayId = sd?.orderId || d.shipday_order_id || null;
       const needsDriverCash = d.driver_cash_status === 'pending_driver' && d.cash_to_collect > 0;
+      const needsApproval = ['PENDING_PAYMENT', 'PENDING_APPROVAL', 'PENDING_DISPATCH'].includes(orderState);
+      const isPendingTransfer = orderState === 'PENDING_PAYMENT';
       const itemsSummary = (d.items || []).map((i) => `${i.quantity}x ${i.name}`).join(', ');
+      const customerBadge = d.is_returning_customer
+        ? `<span class="pos-badge" style="font-size:0.72rem;background:#DCFCE7;color:#166534;border:1px solid #86EFAC;">✓ Recurrente (${d.previous_orders_count})</span>`
+        : `<span class="pos-badge" style="font-size:0.72rem;background:#FEF2F2;color:#991B1B;border:1px solid #FECACA;">⚠ Cliente nuevo</span>`;
+      const stateBadgeStyle = isPendingTransfer
+        ? 'background:#FEF3C7;color:#92400E;border:1px solid #F59E0B;'
+        : needsApproval
+        ? 'background:#FFEDD5;color:#9A3412;border:1px solid #FB923C;'
+        : 'background:#F6F6F7;color:#111;border:1px solid var(--border);';
+      const stateLabel = isPendingTransfer
+        ? 'ESPERANDO TRANSFERENCIA'
+        : orderState === 'PENDING_APPROVAL'
+        ? 'POR APROBAR EN CAJA'
+        : orderState;
 
       return `
-        <div style="border:1px solid var(--border);border-radius:12px;padding:0.85rem;display:flex;justify-content:space-between;align-items:center;gap:0.75rem;flex-wrap:wrap;background:var(--bg);">
+        <div style="border:${needsApproval ? '1.5px solid #F59E0B' : '1px solid var(--border)'};border-radius:12px;padding:0.85rem;display:flex;justify-content:space-between;align-items:center;gap:0.75rem;flex-wrap:wrap;background:var(--bg);">
           <div style="flex:1;min-width:240px;">
             <div style="display:flex;gap:0.4rem;align-items:center;flex-wrap:wrap;">
               <span style="font-size:0.76rem;font-weight:800;padding:0.2rem 0.5rem;border-radius:6px;background:#034d27;color:#FFF;">
                 ${d.order_type === 'pickup' ? 'RETIRO EN TIENDA' : 'DOMICILIO'}
               </span>
-              <span class="pos-badge" style="font-size:0.72rem;background:#F6F6F7;color:#111;border:1px solid var(--border);">
-                ${escapeHTML(orderState)}
+              <span class="pos-badge" style="font-size:0.72rem;${stateBadgeStyle}">
+                ${escapeHTML(stateLabel)}
               </span>
+              ${customerBadge}
               ${
                 needsDriverCash
                   ? `<span class="pos-badge" style="font-size:0.72rem;background:#FEF3C7;color:#92400E;border:1px solid #FCD34D;">Efectivo motorizado: ${formatCOP(d.cash_to_collect)}</span>`
@@ -2646,6 +2662,11 @@ async function renderLiveDispatchAndDriverCash(shipdayOrders = []) {
             <div style="font-size:0.82rem;color:var(--muted);margin-top:0.15rem;">
               🛵 Motorizado: <strong>${escapeHTML(carrierName)}</strong> · Pago: <strong>${escapeHTML(d.payment_method)}</strong>
             </div>
+            ${
+              d.delivery_instruction
+                ? `<div style="font-size:0.82rem;color:#92400E;font-weight:700;margin-top:0.15rem;">💬 ${escapeHTML(d.delivery_instruction)}</div>`
+                : ''
+            }
             <div style="font-size:0.82rem;color:var(--muted);margin-top:0.15rem;">
               📍 ${escapeHTML(d.customer_address)}
             </div>
@@ -2656,6 +2677,16 @@ async function renderLiveDispatchAndDriverCash(shipdayOrders = []) {
               ${formatCOP(d.total)}
             </div>
             <div style="display:flex;gap:0.35rem;flex-wrap:wrap;justify-content:flex-end;">
+              ${
+                needsApproval
+                  ? `<button type="button" class="btn-outline btn-approve-dispatch" data-order-number="${escapeHTML(d.order_number)}" data-is-transfer="${isPendingTransfer ? '1' : '0'}" style="font-size:0.78rem;padding:0.3rem 0.65rem;background:#034d27;border-color:#034d27;color:#FFF;font-weight:700;">
+                      ${isPendingTransfer ? '✓ Pago verificado → Shipday' : '🛵 Aprobar y enviar a Shipday'}
+                    </button>
+                    <button type="button" class="btn-outline btn-cancel-web-order" data-order-number="${escapeHTML(d.order_number)}" style="font-size:0.78rem;padding:0.3rem 0.6rem;border-color:#D92D20;color:#D92D20;font-weight:700;">
+                      ✕ Cancelar
+                    </button>`
+                  : ''
+              }
               ${
                 shipdayId && orderState !== 'READY_TO_PICKUP' && orderState !== 'ORDER_DELIVERED'
                   ? `<button type="button" class="btn-outline shipday-ready-btn" data-order-id="${escapeHTML(shipdayId)}" style="font-size:0.78rem;padding:0.25rem 0.5rem;border-color:var(--action);color:var(--action);font-weight:700;">
@@ -2751,6 +2782,54 @@ function setupDispatchMonitorEvents() {
   });
 
   document.getElementById('diag-view-shipday')?.addEventListener('click', async (e) => {
+    const approveBtn = e.target.closest('.btn-approve-dispatch');
+    if (approveBtn) {
+      const oNum = approveBtn.getAttribute('data-order-number');
+      const isTr = approveBtn.getAttribute('data-is-transfer') === '1';
+      const promptMsg = isTr
+        ? `¿Ya verificaste en el banco que ingresó la transferencia del pedido #${oNum} para enviarlo a Shipday?`
+        : `¿Aprobar el pedido #${oNum} y enviarlo al motorizado en Shipday?`;
+      if (!confirm(promptMsg)) return;
+      approveBtn.disabled = true;
+      try {
+        const res = await fetch('/api/pos/orders/approve-dispatch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ order_number: oNum }),
+        });
+        const d = await res.json();
+        if (!d.ok) throw new Error(d.error || 'Error aprobando pedido');
+        await Promise.all([loadOrdersAndKPIs(), pollDispatchMonitor(), checkCurrentShift()]);
+        switchOrdersDialogView('shipday');
+      } catch (err) {
+        alert(err.message);
+        approveBtn.disabled = false;
+      }
+      return;
+    }
+
+    const cancelBtn = e.target.closest('.btn-cancel-web-order');
+    if (cancelBtn) {
+      const oNum = cancelBtn.getAttribute('data-order-number');
+      if (!confirm(`¿Cancelar el pedido #${oNum} y devolver todos sus productos al inventario?`)) return;
+      cancelBtn.disabled = true;
+      try {
+        const res = await fetch('/api/pos/orders/cancel', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ order_number: oNum, reason: 'Cancelado desde caja POS' }),
+        });
+        const d = await res.json();
+        if (!d.ok) throw new Error(d.error || 'Error cancelando pedido');
+        await Promise.all([loadOrdersAndKPIs(), pollDispatchMonitor(), syncPOSCatalogAndCarriers()]);
+        switchOrdersDialogView('shipday');
+      } catch (err) {
+        alert(err.message);
+        cancelBtn.disabled = false;
+      }
+      return;
+    }
+
     const carrierBtn = e.target.closest('.btn-settle-driver-carrier');
     if (carrierBtn) {
       const cName = carrierBtn.getAttribute('data-carrier-name');
