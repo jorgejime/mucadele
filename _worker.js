@@ -8309,6 +8309,78 @@ async function handleShipdayOrderActions(request, env) {
     body = await request.json();
   } catch {}
 
+  // 0. Eliminar pedido (exclusivo superadmin — pruebas o registros erróneos) (/api/admin/orders/delete)
+  if (path === '/api/admin/orders/delete') {
+    if (!isAdminUser(user)) {
+      return jsonResponse({ ok: false, error: 'Solo el superadmin puede eliminar pedidos.' }, 403);
+    }
+    const orderNumber = String(body.order_number || body.orderNumber || '').trim();
+    const restoreStock = body.restore_stock !== false;
+    if (!orderNumber) {
+      return jsonResponse({ ok: false, error: 'order_number es obligatorio.' }, 400);
+    }
+    if (!env || !env.DB) {
+      return jsonResponse({ ok: false, error: 'Base de datos D1 no disponible.' }, 500);
+    }
+
+    const ord = await env.DB.prepare('SELECT * FROM orders WHERE order_number = ? LIMIT 1').bind(orderNumber).first();
+    if (!ord) {
+      return jsonResponse({ ok: false, error: 'Pedido no encontrado.' }, 404);
+    }
+
+    const stmts = [];
+    if (restoreStock && ord.order_state !== 'CANCELLED') {
+      let items = [];
+      try { items = JSON.parse(ord.items_json || '[]'); } catch {}
+      const ids = items.map((i) => i.id).filter(Boolean);
+      if (ids.length > 0) {
+        const ph = ids.map(() => '?').join(', ');
+        const prodRes = await env.DB.prepare(`SELECT id, stock, kit_items_json FROM products WHERE id IN (${ph})`)
+          .bind(...ids)
+          .all();
+        const prodMap = new Map((prodRes.results || []).map((p) => [p.id, p]));
+        const restoreMap = new Map();
+        for (const it of items) {
+          const p = prodMap.get(it.id);
+          const qty = Number(it.quantity || 0);
+          if (!p || qty <= 0) continue;
+          const kit = parseKitItems(p.kit_items_json);
+          if (kit.length > 0) {
+            for (const c of kit) {
+              restoreMap.set(c.product_id, (restoreMap.get(c.product_id) || 0) + qty * Number(c.qty || 1));
+            }
+          } else {
+            restoreMap.set(p.id, (restoreMap.get(p.id) || 0) + qty);
+          }
+        }
+        for (const [physId, addQty] of restoreMap.entries()) {
+          stmts.push(
+            env.DB.prepare('UPDATE products SET stock = stock + ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').bind(addQty, physId)
+          );
+        }
+      }
+    }
+
+    stmts.push(env.DB.prepare('DELETE FROM orders WHERE order_number = ?').bind(orderNumber));
+    await env.DB.batch(stmts);
+
+    if (ord.shipday_order_id && env.SHIPDAY_API_KEY) {
+      try {
+        await fetch(`${SHIPDAY_API_URL}/orders/${encodeURIComponent(ord.shipday_order_id)}`, {
+          method: 'DELETE',
+          headers,
+        });
+      } catch {}
+    }
+
+    return jsonResponse({
+      ok: true,
+      order_number: orderNumber,
+      restored_stock: restoreStock && ord.order_state !== 'CANCELLED',
+      message: `Pedido #${orderNumber} eliminado correctamente.`,
+    });
+  }
+
   // 1. Marcar pedido listo para recoger (/api/admin/orders/ready-to-pickup)
   if (path === '/api/admin/orders/ready-to-pickup') {
     const orderId = body.order_id || body.orderId;

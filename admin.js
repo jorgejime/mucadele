@@ -1241,16 +1241,19 @@ function renderAdminOrders() {
           </div>
         </div>
 
-        <div style="text-align:right;">
+        <div style="text-align:right;display:flex;flex-direction:column;align-items:flex-end;gap:0.35rem;">
           <div style="font-weight:800;font-size:1.2rem;${isPendingCredit ? 'color:var(--danger);' : ''}">${formatCOP(o.total)}</div>
-          ${
-            isPendingCredit
-              ? `<button type="button" class="btn-outline settle-admin-order-btn" data-order-number="${escapeHTML(o.order_number)}" style="margin-top:0.4rem;height:34px;font-size:0.8rem;color:var(--action);border-color:var(--action);">Marcar Cobrado ✓</button>`
-              : ''
-          }
+          <div style="display:flex;gap:0.4rem;flex-wrap:wrap;justify-content:flex-end;">
+            ${
+              isPendingCredit
+                ? `<button type="button" class="btn-outline settle-admin-order-btn" data-order-number="${escapeHTML(o.order_number)}" style="height:34px;font-size:0.8rem;color:var(--action);border-color:var(--action);">Marcar Cobrado ✓</button>`
+                : ''
+            }
+            <button type="button" class="btn-outline delete-admin-order-btn" data-order-number="${escapeHTML(o.order_number)}" style="height:34px;padding:0 0.7rem;font-size:0.78rem;color:var(--danger);border-color:#FECACA;">Eliminar</button>
+          </div>
           ${
             trackingUrl
-              ? `<div style="margin-top:0.25rem;"><a href="${trackingUrl}" target="_blank" rel="noopener noreferrer" style="font-size:0.8rem;color:var(--action);font-weight:700;">Ver GPS Shipday →</a></div>`
+              ? `<div><a href="${trackingUrl}" target="_blank" rel="noopener noreferrer" style="font-size:0.8rem;color:var(--action);font-weight:700;">Ver GPS Shipday →</a></div>`
               : ''
           }
         </div>
@@ -1261,8 +1264,33 @@ function renderAdminOrders() {
   adminOrdersList.innerHTML = rowsHtml.join('');
 }
 
-// Acción de cobro desde Admin
+// Acción de cobro y eliminación desde Admin
 adminOrdersList?.addEventListener('click', async (event) => {
+  const delBtn = event.target.closest('.delete-admin-order-btn');
+  if (delBtn) {
+    const num = delBtn.getAttribute('data-order-number');
+    if (!num) return;
+    if (!confirm(`¿Eliminar permanentemente el pedido #${num} y devolver su stock al inventario?`)) return;
+
+    delBtn.disabled = true;
+    delBtn.textContent = 'Eliminando...';
+    try {
+      const resp = await fetch('/api/admin/orders/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ order_number: num, restore_stock: true }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) throw new Error(data.error || 'Error al eliminar pedido');
+      await Promise.all([loadAdminOrders(), loadProducts()]);
+    } catch (err) {
+      alert(err.message);
+      delBtn.disabled = false;
+      delBtn.textContent = 'Eliminar';
+    }
+    return;
+  }
+
   const btn = event.target.closest('.settle-admin-order-btn');
   if (!btn) return;
   const num = btn.getAttribute('data-order-number');
