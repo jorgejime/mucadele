@@ -7533,7 +7533,7 @@ async function handleOrderPost(request, env) {
     paymentStatus: rawPaymentStatus = null,
     paymentDetails = null,
     items = [],
-    deliveryFee = 6000,
+    deliveryFee = 0,
     tips = 0,
     autoAssignDriver = true,
     carrierId: requestedCarrierId = null,

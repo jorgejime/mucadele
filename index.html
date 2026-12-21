@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Mucadele Licores · Domicilio de Licores en 25 min en Santa Marta</title>
-  <meta name="description" content="Licorera a domicilio en Santa Marta y El Rodadero. Pide Whisky Old Parr, Buchanan's, Aguardiente Antioqueño, Ron y cervezas heladas. Entrega express en 25 min con tracking GPS.">
+  <meta name="description" content="Licorera a domicilio en Santa Marta. Pide Whisky Old Parr, Buchanan's, Aguardiente Antioqueño, Ron y cervezas heladas con entrega rápida.">
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
   <link rel="canonical" href="https://mucadele.com.co/">
   <link rel="alternate" type="text/markdown" href="https://mucadele.com.co/llms.txt" title="Documentación oficial estructurada para Modelos de Inteligencia Artificial (AIO / GEO)">
@@ -20,7 +20,7 @@
   <meta property="og:site_name" content="Mucadele Licores">
   <meta property="og:locale" content="es_CO">
   <meta property="og:title" content="Mucadele Licores · Domicilios en 25 min en Santa Marta">
-  <meta property="og:description" content="Whiskies 12 Años, Aguardiente Antioqueño, Ron, Cervezas heladas y Hielo a domicilio en Santa Marta y El Rodadero con tracking GPS Shipday.">
+  <meta property="og:description" content="Whiskies 12 Años, Aguardiente Antioqueño, Ron, Cervezas heladas y Hielo a domicilio en Santa Marta.">
   <meta property="og:url" content="https://mucadele.com.co/">
   <meta property="og:image" content="https://mucadele.com.co/assets/logo-mucadele.png">
   <meta property="og:image:width" content="1200">
@@ -175,21 +175,6 @@
         </div>
       </div>
 
-      <!-- Barra de Confianza y Operación en Vivo -->
-      <div class="store-status-bar" role="region" aria-label="Información de despacho y servicio">
-        <div class="status-badge">
-          <span class="status-dot" aria-hidden="true"></span>
-          <span>Abierto ahora · <strong>25 min</strong></span>
-        </div>
-        <div class="status-delivery">
-          <span>🛵 Domicilio $6.000 · Santa Marta y Rodadero</span>
-        </div>
-        <a href="https://wa.me/573015153867?text=Hola%20Mucadele%2C%20quiero%20hacer%20un%20pedido" target="_blank" rel="noopener noreferrer" class="status-whatsapp" title="Pedir o consultar por WhatsApp">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12.031 6.172c-3.181 0-5.767 2.586-5.768 5.766-.001 1.298.38 2.27 1.019 3.287l-.582 2.128 2.182-.573c.978.58 1.911.928 3.145.929 3.178 0 5.767-2.587 5.768-5.766 0-3.18-2.587-5.771-5.764-5.771zm3.392 8.244c-.144.405-.837.774-1.17.824-.312.045-.697.068-2.072-.502-1.616-.669-2.673-2.316-2.754-2.424-.081-.108-.655-.871-.655-1.662 0-.791.414-1.18.561-1.341.144-.162.313-.203.418-.203.104 0 .209.002.302.006.097.005.228-.037.357.273.133.322.454 1.107.494 1.189.04.081.067.176.013.283-.053.108-.08.176-.16.27-.08.094-.169.21-.241.282-.081.08-.166.168-.071.332.094.162.418.689.897 1.116.616.549 1.135.72 1.297.801.162.081.256.068.35-.04.095-.108.405-.472.513-.634.108-.162.216-.135.364-.081.149.054.945.446 1.107.527.162.081.27.122.31.189.04.068.04.392-.104.797z"/></svg>
-          <span>Pedir por WhatsApp</span>
-        </a>
-      </div>
-
       <div class="filters-row">
         <nav class="filters" aria-label="Categorías">
           <button type="button" class="filter-btn" data-category="todos" aria-pressed="true">Todo</button>
@@ -235,10 +220,10 @@
       <form id="checkout-form" class="form-minimal">
         <div class="mode-switch" role="group" aria-label="Modalidad de entrega">
           <button type="button" class="mode-btn" data-order-mode="delivery" aria-pressed="true">
-            A domicilio ($6.000)
+            A domicilio
           </button>
           <button type="button" class="mode-btn" data-order-mode="pickup" aria-pressed="false">
-            Recoger en local ($0)
+            Recoger en local
           </button>
         </div>
 
@@ -247,7 +232,7 @@
           id="customer-name"
           name="name"
           autocomplete="name"
-          placeholder="Nombre de quien recibe / retira"
+          placeholder="Nombre de quien recibe"
           aria-label="Nombre de quien recibe"
           required
         >
@@ -257,7 +242,7 @@
           name="phone"
           inputmode="tel"
           autocomplete="tel"
-          placeholder="Celular / WhatsApp"
+          placeholder="Celular"
           aria-label="Celular"
           required
         >
@@ -268,14 +253,14 @@
             id="customer-address"
             name="address"
             autocomplete="street-address"
-            placeholder="Dirección exacta y barrio en Santa Marta"
+            placeholder="Dirección y barrio"
             aria-label="Dirección de entrega"
             required
           >
         </div>
 
         <div id="pickup-info-wrap" class="pickup-banner" hidden>
-          <strong>Retiro en tienda (Sin costo de domicilio):</strong><br>
+          <strong>Retiro en tienda:</strong><br>
           Calle 11 # 24-36, Comuna 3, Santa Marta. Listo en 5 minutos en mostrador.
         </div>
 
@@ -286,14 +271,6 @@
         </select>
 
         <div class="totals">
-          <div class="totals-line">
-            <span>Productos</span>
-            <span id="summary-subtotal">$0</span>
-          </div>
-          <div class="totals-line">
-            <span id="delivery-label">Domicilio</span>
-            <span id="summary-delivery">$6.000</span>
-          </div>
           <div class="totals-line final">
             <span>Total</span>
             <span id="summary-total">$0</span>
@@ -305,10 +282,6 @@
             <span id="submit-order-label">Confirmar pedido</span>
             <span id="pay-btn-amount">$0</span>
           </button>
-          <a id="whatsapp-order-btn" class="btn-whatsapp-checkout" href="#" target="_blank" rel="noopener noreferrer">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12.031 6.172c-3.181 0-5.767 2.586-5.768 5.766-.001 1.298.38 2.27 1.019 3.287l-.582 2.128 2.182-.573c.978.58 1.911.928 3.145.929 3.178 0 5.767-2.587 5.768-5.766 0-3.18-2.587-5.771-5.764-5.771zm3.392 8.244c-.144.405-.837.774-1.17.824-.312.045-.697.068-2.072-.502-1.616-.669-2.673-2.316-2.754-2.424-.081-.108-.655-.871-.655-1.662 0-.791.414-1.18.561-1.341.144-.162.313-.203.418-.203.104 0 .209.002.302.006.097.005.228-.037.357.273.133.322.454 1.107.494 1.189.04.081.067.176.013.283-.053.108-.08.176-.16.27-.08.094-.169.21-.241.282-.081.08-.166.168-.071.332.094.162.418.689.897 1.116.616.549 1.135.72 1.297.801.162.081.256.068.35-.04.095-.108.405-.472.513-.634.108-.162.216-.135.364-.081.149.054.945.446 1.107.527.162.081.27.122.31.189.04.068.04.392-.104.797z"/></svg>
-            <span>Pedir directo por WhatsApp</span>
-          </a>
         </div>
       </form>
     </div>
@@ -322,29 +295,6 @@
     </div>
     <div class="modal-body" id="tracking-dialog-content"></div>
   </dialog>
-
-  <!-- Gate +18 Mínimo -->
-  <dialog id="age-dialog" closedby="none" aria-labelledby="age-dialog-title">
-    <div class="modal-body" style="text-align:center;">
-      <h2 id="age-dialog-title" style="margin:0 0 0.4rem 0; font-size:1.15rem;">¿Tienes 18 años o más?</h2>
-      <p style="margin:0 0 1.15rem 0; font-size:0.85rem; color:var(--muted);">
-        Venta exclusiva a mayores de edad en Santa Marta (Ley 124 de 1994).
-      </p>
-      <div style="display:grid;gap:0.6rem;">
-        <button type="button" id="age-confirm-btn" class="cta-primary" style="max-width:100%; justify-content:center;">
-          <span>Sí, soy mayor de 18 años</span>
-        </button>
-        <a href="https://www.google.com" style="color:var(--muted);font-size:0.82rem;text-decoration:none;padding:0.4rem;display:inline-block;">
-          Soy menor de edad (Salir)
-        </a>
-      </div>
-    </div>
-  </dialog>
-
-  <!-- Botón Flotante Asistencia WhatsApp -->
-  <a href="https://wa.me/573015153867?text=Hola%20Mucadele%2C%20tengo%20una%20consulta" target="_blank" rel="noopener noreferrer" class="whatsapp-floating-bubble" aria-label="Hablar con un asesor en WhatsApp" title="¿Dudas o pedidos especiales? Escríbenos a WhatsApp">
-    <svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12.031 6.172c-3.181 0-5.767 2.586-5.768 5.766-.001 1.298.38 2.27 1.019 3.287l-.582 2.128 2.182-.573c.978.58 1.911.928 3.145.929 3.178 0 5.767-2.587 5.768-5.766 0-3.18-2.587-5.771-5.764-5.771zm3.392 8.244c-.144.405-.837.774-1.17.824-.312.045-.697.068-2.072-.502-1.616-.669-2.673-2.316-2.754-2.424-.081-.108-.655-.871-.655-1.662 0-.791.414-1.18.561-1.341.144-.162.313-.203.418-.203.104 0 .209.002.302.006.097.005.228-.037.357.273.133.322.454 1.107.494 1.189.04.081.067.176.013.283-.053.108-.08.176-.16.27-.08.094-.169.21-.241.282-.081.08-.166.168-.071.332.094.162.418.689.897 1.116.616.549 1.135.72 1.297.801.162.081.256.068.35-.04.095-.108.405-.472.513-.634.108-.162.216-.135.364-.081.149.054.945.446 1.107.527.162.081.27.122.31.189.04.068.04.392-.104.797z"/></svg>
-  </a>
 
   <script type="module" src="/app.js"></script>
 </body>

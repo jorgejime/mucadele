@@ -38,7 +38,7 @@ export function getProductImageUrl(product) {
   return sanitizeUrl(url) || getCategoryFallbackSvg(product.category);
 }
 
-const DELIVERY_FEE = 6000;
+const DELIVERY_FEE = 0;
 let catalogData = INITIAL_CATALOG.map((item) => ({ ...item, stock: item.stock ?? 24, active: true }));
 
 // JSON-LD de catálogo en <head> para motores SEO / GEO / AIO
@@ -90,27 +90,18 @@ const stockFilterLabel = document.getElementById('stock-filter-label');
 const cartDialog = document.getElementById('cart-dialog');
 const closeCartBtn = document.getElementById('close-cart-btn');
 const cartItemsContainer = document.getElementById('cart-items-container');
-const summarySubtotal = document.getElementById('summary-subtotal');
-const summaryDelivery = document.getElementById('summary-delivery');
-const deliveryLabel = document.getElementById('delivery-label');
 const summaryTotal = document.getElementById('summary-total');
 const payBtnAmount = document.getElementById('pay-btn-amount');
 const submitOrderLabel = document.getElementById('submit-order-label');
 const checkoutForm = document.getElementById('checkout-form');
 const submitOrderBtn = document.getElementById('submit-order-btn');
-const whatsappOrderBtn = document.getElementById('whatsapp-order-btn');
 const deliveryAddressWrap = document.getElementById('delivery-address-wrap');
 const pickupInfoWrap = document.getElementById('pickup-info-wrap');
 const customerAddressInput = document.getElementById('customer-address');
-const customerNameInput = document.getElementById('customer-name');
-const customerPhoneInput = document.getElementById('customer-phone');
 
 const trackingDialog = document.getElementById('tracking-dialog');
 const closeTrackingBtn = document.getElementById('close-tracking-btn');
 const trackingDialogContent = document.getElementById('tracking-dialog-content');
-
-const ageDialog = document.getElementById('age-dialog');
-const ageConfirmBtn = document.getElementById('age-confirm-btn');
 
 function registerDialogLightDismissFallback(dialogEl) {
   if (!('closedBy' in HTMLDialogElement.prototype)) {
@@ -129,22 +120,6 @@ function registerDialogLightDismissFallback(dialogEl) {
 
 registerDialogLightDismissFallback(cartDialog);
 registerDialogLightDismissFallback(trackingDialog);
-
-// Verificación persistente en localStorage para no interrumpir clientes recurrentes
-try {
-  if (localStorage.getItem('mucadele_age_verified') !== 'true') {
-    ageDialog.showModal();
-  }
-} catch {
-  // Fallback si cookies/storage restringidas
-}
-
-ageConfirmBtn.addEventListener('click', () => {
-  try {
-    localStorage.setItem('mucadele_age_verified', 'true');
-  } catch {}
-  ageDialog.close();
-});
 
 async function syncLiveCatalog() {
   try {
@@ -267,31 +242,10 @@ function renderCatalog() {
     .join('');
 }
 
-function updateWhatsAppCheckoutLink(subtotal, effectiveDelivery, total) {
-  if (!whatsappOrderBtn) return;
-  if (cart.length === 0) {
-    whatsappOrderBtn.href = 'https://wa.me/573015153867?text=Hola%20Mucadele%2C%20quiero%20hacer%20un%20pedido';
-    return;
-  }
-  const custName = customerNameInput?.value.trim() || '';
-  const custAddress = customerAddressInput?.value.trim() || '';
-  
-  const itemsText = cart.map(i => `• ${i.quantity}x ${i.name} (${formatCOP(i.price * i.quantity)})`).join('\n');
-  let msg = `Hola Mucadele 👋, quiero confirmar este pedido:\n\n${itemsText}\n\n`;
-  msg += `• Subtotal: ${formatCOP(subtotal)}\n`;
-  msg += `• Modalidad: ${orderMode === 'pickup' ? 'Retiro en Local (Calle 11 # 24-36)' : `Domicilio (${formatCOP(effectiveDelivery)})`}\n`;
-  msg += `• *TOTAL A PAGAR: ${formatCOP(total)}*\n`;
-  if (custName) msg += `• Nombre: ${custName}\n`;
-  if (orderMode === 'delivery' && custAddress) msg += `• Dirección: ${custAddress}\n`;
-  
-  whatsappOrderBtn.href = `https://wa.me/573015153867?text=${encodeURIComponent(msg)}`;
-}
-
 function updateCartUI() {
   const count = cart.reduce((sum, item) => sum + item.quantity, 0);
   const subtotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
-  const effectiveDelivery = count > 0 && orderMode === 'delivery' ? DELIVERY_FEE : 0;
-  const total = subtotal + effectiveDelivery;
+  const total = subtotal;
 
   // UX Móvil: ocultar el dock si el carrito está vacío para liberar 104px de pantalla
   if (count === 0) {
@@ -308,23 +262,16 @@ function updateCartUI() {
     deliveryAddressWrap.hidden = true;
     customerAddressInput.required = false;
     pickupInfoWrap.hidden = false;
-    deliveryLabel.textContent = 'Retiro en local';
-    summaryDelivery.textContent = 'Gratis ($0)';
     submitOrderLabel.textContent = 'Confirmar retiro en local';
   } else {
     deliveryAddressWrap.hidden = false;
     customerAddressInput.required = true;
     pickupInfoWrap.hidden = true;
-    deliveryLabel.textContent = 'Domicilio';
-    summaryDelivery.textContent = formatCOP(effectiveDelivery);
-    submitOrderLabel.textContent = 'Pedir a domicilio';
+    submitOrderLabel.textContent = 'Confirmar pedido';
   }
 
-  summarySubtotal.textContent = formatCOP(subtotal);
   summaryTotal.textContent = formatCOP(total);
   payBtnAmount.textContent = formatCOP(total);
-
-  updateWhatsAppCheckoutLink(subtotal, effectiveDelivery, total);
 
   if (cart.length === 0) {
     cartItemsContainer.innerHTML = `<p style="margin:0;color:var(--muted);font-size:0.98rem;">No hay productos en tu pedido.</p>`;
@@ -397,16 +344,6 @@ if (toggleStockBtn) {
     renderCatalog();
   });
 }
-
-function refreshWhatsAppOnInput() {
-  const count = cart.reduce((sum, item) => sum + item.quantity, 0);
-  const subtotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
-  const effectiveDelivery = count > 0 && orderMode === 'delivery' ? DELIVERY_FEE : 0;
-  updateWhatsAppCheckoutLink(subtotal, effectiveDelivery, subtotal + effectiveDelivery);
-}
-
-customerNameInput?.addEventListener('input', refreshWhatsAppOnInput);
-customerAddressInput?.addEventListener('input', refreshWhatsAppOnInput);
 
 primaryThumbCta.addEventListener('click', () => {
   if (cart.length === 0) return;
