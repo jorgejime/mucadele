@@ -72,6 +72,7 @@ document.head.appendChild(ldScript);
 
 let cart = [];
 let activeCategory = 'todos';
+let activeSort = 'featured';
 let searchQuery = '';
 let orderMode = 'delivery'; // 'delivery' | 'pickup'
 
@@ -87,6 +88,7 @@ const categoryTriggerBtn = document.getElementById('category-trigger-btn');
 const categoryTriggerLabel = document.getElementById('category-trigger-label');
 const categoryPopover = document.getElementById('category-popover');
 const categoryMenuList = document.getElementById('category-menu-list');
+const sortSelect = document.getElementById('sort-select');
 
 const CATEGORY_LABELS = {
   todos: 'Todas las categorías',
@@ -519,7 +521,11 @@ function renderCatalog() {
     })
     .filter(Boolean);
 
-  if (q) {
+  if (activeSort === 'price-asc') {
+    filtered.sort((a, b) => Number(a.item.price || 0) - Number(b.item.price || 0));
+  } else if (activeSort === 'price-desc') {
+    filtered.sort((a, b) => Number(b.item.price || 0) - Number(a.item.price || 0));
+  } else if (q) {
     filtered.sort((a, b) => b.relevance - a.relevance);
   }
 
@@ -691,6 +697,13 @@ document.getElementById('search-input').addEventListener('input', (event) => {
   searchQuery = event.target.value;
   renderCatalog();
 });
+
+if (sortSelect) {
+  sortSelect.addEventListener('change', () => {
+    activeSort = sortSelect.value || 'featured';
+    renderCatalog();
+  });
+}
 
 if (paymentMethodSelect) {
   paymentMethodSelect.addEventListener('change', () => {
