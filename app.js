@@ -1,4 +1,4 @@
-import { CATALOG as INITIAL_CATALOG } from '/catalog.js';
+import { CATALOG as INITIAL_CATALOG } from '/catalog.js?v=20261221';
 
 export function escapeHTML(str) {
   if (str === null || str === undefined) return '';
