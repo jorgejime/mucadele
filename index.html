@@ -41,7 +41,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=20261221d">
+  <link rel="stylesheet" href="/styles.css?v=20261221e">
 
   <!-- Schema.org JSON-LD Enriquecido para SEO, GEO y Motores de Respuesta IA (AIO) -->
   <script type="application/ld+json">
@@ -277,10 +277,27 @@
         </div>
 
         <select id="payment-method" name="paymentMethod" aria-label="Método de pago" required>
-          <option value="cash">Pago: Efectivo</option>
-          <option value="nequi">Pago: Nequi / Daviplata</option>
-          <option value="card">Pago: Datáfono / Tarjeta</option>
+          <option value="efectivo">Pago: Efectivo</option>
+          <option value="transferencia_breb">Pago: Transferencia / Bre-B</option>
+          <option value="datafono">Pago: Datáfono</option>
         </select>
+
+        <div id="cash-change-wrap" class="cash-change-box">
+          <div class="cash-change-head">
+            <label for="cash-tendered" class="cash-change-label">¿Con cuánto pagas?</label>
+            <span id="cash-change-hint" class="cash-change-hint">Pago exacto</span>
+          </div>
+          <div id="cash-quick-chips" class="cash-chips" role="group" aria-label="Montos rápidos en efectivo"></div>
+          <input
+            type="text"
+            id="cash-tendered"
+            name="cashTendered"
+            inputmode="numeric"
+            autocomplete="off"
+            placeholder="Otro monto (ej. 100000)"
+            aria-label="Monto con el que pagas en efectivo"
+          >
+        </div>
       </form>
     </div>
 
@@ -305,6 +322,6 @@
     <div class="modal-body" id="tracking-dialog-content"></div>
   </dialog>
 
-  <script type="module" src="/app.js?v=20261221d"></script>
+  <script type="module" src="/app.js?v=20261221e"></script>
 </body>
 </html>

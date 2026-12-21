@@ -792,6 +792,78 @@ dialog::backdrop {
   border-color: var(--text);
 }
 
+/* Bloque compacto de vueltos en efectivo (Mobile-First) */
+.cash-change-box {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  border-radius: 12px;
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.cash-change-box[hidden] {
+  display: none;
+}
+
+.cash-change-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.cash-change-label {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.cash-change-hint {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.cash-change-hint.is-ok {
+  color: var(--action);
+}
+
+.cash-change-hint.is-error {
+  color: var(--danger);
+}
+
+.cash-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.cash-chip {
+  height: 36px;
+  padding: 0 0.75rem;
+  border-radius: 999px;
+  border: 1.5px solid var(--border);
+  background-color: var(--bg);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 0.84rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.cash-chip[aria-pressed="true"] {
+  background-color: var(--text);
+  border-color: var(--text);
+  color: var(--bg);
+}
+
+.cash-change-box input {
+  height: 44px;
+  background-color: var(--bg);
+}
+
 /* Pie Legal Mínimo */
 .legal-footer {
   margin-top: 3rem;

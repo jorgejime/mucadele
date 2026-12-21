@@ -181,6 +181,66 @@ const submitOrderBtn = document.getElementById('submit-order-btn');
 const deliveryAddressWrap = document.getElementById('delivery-address-wrap');
 const pickupInfoWrap = document.getElementById('pickup-info-wrap');
 const customerAddressInput = document.getElementById('customer-address');
+const paymentMethodSelect = document.getElementById('payment-method');
+const cashChangeWrap = document.getElementById('cash-change-wrap');
+const cashQuickChips = document.getElementById('cash-quick-chips');
+const cashTenderedInput = document.getElementById('cash-tendered');
+const cashChangeHint = document.getElementById('cash-change-hint');
+
+let cashTenderedAmount = null; // null => pago exacto
+
+function getSuggestedCashBills(total) {
+  const t = Number(total || 0);
+  if (t <= 0) return [];
+  const candidates = new Set();
+  const standardBills = [10000, 20000, 50000, 100000, 150000, 200000, 250000, 300000, 400000, 500000];
+  for (const b of standardBills) {
+    if (b > t) candidates.add(b);
+  }
+  const next10k = Math.ceil((t + 1) / 10000) * 10000;
+  const next50k = Math.ceil((t + 1) / 50000) * 50000;
+  const next100k = Math.ceil((t + 1) / 100000) * 100000;
+  if (next10k > t) candidates.add(next10k);
+  if (next50k > t) candidates.add(next50k);
+  if (next100k > t) candidates.add(next100k);
+  return Array.from(candidates)
+    .sort((a, b) => a - b)
+    .slice(0, 3);
+}
+
+function updateCashChangeUI(total) {
+  if (!cashChangeWrap || !paymentMethodSelect) return;
+  const isCash = paymentMethodSelect.value === 'efectivo';
+  cashChangeWrap.hidden = !isCash;
+  if (!isCash) return;
+
+  const t = Number(total || 0);
+  const bills = getSuggestedCashBills(t);
+
+  if (cashQuickChips) {
+    const isExactSelected = cashTenderedAmount === null;
+    cashQuickChips.innerHTML = [
+      `<button type="button" class="cash-chip" data-cash-amount="exact" aria-pressed="${isExactSelected ? 'true' : 'false'}">Exacto</button>`,
+      ...bills.map(
+        (b) =>
+          `<button type="button" class="cash-chip" data-cash-amount="${b}" aria-pressed="${cashTenderedAmount === b ? 'true' : 'false'}">${formatCOP(b)}</button>`
+      ),
+    ].join('');
+  }
+
+  if (cashChangeHint) {
+    cashChangeHint.classList.remove('is-error', 'is-ok');
+    if (cashTenderedAmount === null || cashTenderedAmount === t) {
+      cashChangeHint.textContent = 'Pago exacto (sin vueltos)';
+    } else if (cashTenderedAmount < t) {
+      cashChangeHint.textContent = `Faltan ${formatCOP(t - cashTenderedAmount)}`;
+      cashChangeHint.classList.add('is-error');
+    } else {
+      cashChangeHint.textContent = `Vueltos: ${formatCOP(cashTenderedAmount - t)}`;
+      cashChangeHint.classList.add('is-ok');
+    }
+  }
+}
 
 const trackingDialog = document.getElementById('tracking-dialog');
 const closeTrackingBtn = document.getElementById('close-tracking-btn');
@@ -353,6 +413,7 @@ function updateCartUI() {
 
   summaryTotal.textContent = formatCOP(total);
   payBtnAmount.textContent = formatCOP(total);
+  updateCashChangeUI(total);
   if (cartHeadCount) {
     cartHeadCount.textContent = `${count} ${count === 1 ? 'producto' : 'productos'}`;
   }
@@ -435,6 +496,40 @@ document.getElementById('search-input').addEventListener('input', (event) => {
   renderCatalog();
 });
 
+if (paymentMethodSelect) {
+  paymentMethodSelect.addEventListener('change', () => {
+    const total = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
+    updateCashChangeUI(total);
+  });
+}
+
+if (cashQuickChips) {
+  cashQuickChips.addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-cash-amount]');
+    if (!btn) return;
+    const raw = btn.getAttribute('data-cash-amount');
+    if (raw === 'exact') {
+      cashTenderedAmount = null;
+      if (cashTenderedInput) cashTenderedInput.value = '';
+    } else {
+      cashTenderedAmount = Number(raw);
+      if (cashTenderedInput) cashTenderedInput.value = String(cashTenderedAmount);
+    }
+    const total = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
+    updateCashChangeUI(total);
+  });
+}
+
+if (cashTenderedInput) {
+  cashTenderedInput.addEventListener('input', () => {
+    const digits = cashTenderedInput.value.replace(/[^\d]/g, '');
+    cashTenderedInput.value = digits;
+    cashTenderedAmount = digits ? Number(digits) : null;
+    const total = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
+    updateCashChangeUI(total);
+  });
+}
+
 primaryThumbCta.addEventListener('click', () => {
   if (cart.length === 0) return;
   updateCartUI();
@@ -455,6 +550,29 @@ checkoutForm.addEventListener('submit', async (event) => {
       ? 'Retiro en Local · Calle 11 # 24-36'
       : document.getElementById('customer-address').value.trim();
   const paymentMethod = document.getElementById('payment-method').value;
+  const currentTotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
+
+  let deliveryInstruction = '';
+  let paymentDetails = null;
+  if (paymentMethod === 'efectivo') {
+    if (cashTenderedAmount !== null && cashTenderedAmount < currentTotal) {
+      alert(`El monto en efectivo (${formatCOP(cashTenderedAmount)}) es menor al total del pedido (${formatCOP(currentTotal)}).`);
+      cashTenderedInput?.focus();
+      return;
+    }
+    if (cashTenderedAmount === null || cashTenderedAmount === currentTotal) {
+      deliveryInstruction = 'Efectivo: pago exacto (sin vueltos)';
+      paymentDetails = { cashExact: true, cashTendered: currentTotal, changeDue: 0 };
+    } else {
+      const changeDue = cashTenderedAmount - currentTotal;
+      deliveryInstruction = `Efectivo: paga con ${formatCOP(cashTenderedAmount)} · Llevar vueltos: ${formatCOP(changeDue)}`;
+      paymentDetails = { cashExact: false, cashTendered: cashTenderedAmount, changeDue };
+    }
+  } else if (paymentMethod === 'transferencia_breb') {
+    deliveryInstruction = 'Pago por Transferencia / Bre-B';
+  } else if (paymentMethod === 'datafono') {
+    deliveryInstruction = 'Llevar datáfono';
+  }
 
   submitOrderBtn.disabled = true;
   const prevHTML = submitOrderBtn.innerHTML;
@@ -470,6 +588,8 @@ checkoutForm.addEventListener('submit', async (event) => {
         customerPhone,
         customerAddress,
         paymentMethod,
+        paymentDetails,
+        deliveryInstruction,
         autoAssignDriver: orderMode === 'delivery',
         deliveryFee: orderMode === 'delivery' ? DELIVERY_FEE : 0,
         tips: 0,
@@ -530,10 +650,11 @@ checkoutForm.addEventListener('submit', async (event) => {
 
     trackingDialog.showModal();
     cart = [];
+    cashTenderedAmount = null;
     await syncLiveCatalog();
     renderCatalog();
-    updateCartUI();
     checkoutForm.reset();
+    updateCartUI();
   } catch (err) {
     alert(err.message);
   } finally {

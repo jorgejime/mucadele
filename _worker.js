@@ -7558,8 +7558,8 @@ async function handleOrderPost(request, env) {
   // Normalización técnica y estricta de métodos de pago
   let paymentMethod = (rawPaymentMethod || 'efectivo').toString().trim().toLowerCase();
   if (paymentMethod === 'cash') paymentMethod = 'efectivo';
-  else if (paymentMethod === 'card' || paymentMethod === 'tarjeta credito' || paymentMethod === 'tarjeta_credito') paymentMethod = 'tarjeta_credito';
-  else if (paymentMethod === 'nequi' || paymentMethod === 'daviplata' || paymentMethod === 'banco' || paymentMethod === 'transferencia') paymentMethod = 'transferencia';
+  else if (paymentMethod === 'card' || paymentMethod === 'datafono' || paymentMethod === 'datáfono' || paymentMethod === 'tarjeta credito' || paymentMethod === 'tarjeta_credito') paymentMethod = 'tarjeta_credito';
+  else if (paymentMethod === 'nequi' || paymentMethod === 'daviplata' || paymentMethod === 'banco' || paymentMethod === 'transferencia' || paymentMethod === 'transferencia_breb' || paymentMethod === 'breb') paymentMethod = 'transferencia';
   else if (paymentMethod === 'tarjeta debito' || paymentMethod === 'tarjeta_debito' || paymentMethod === 'debito') paymentMethod = 'tarjeta_debito';
   else if (paymentMethod === 'a credito' || paymentMethod === 'credito' || paymentMethod === 'crédito') paymentMethod = 'credito';
   else if (paymentMethod === 'combinado' || paymentMethod === 'mixto') paymentMethod = 'combinado';
@@ -7994,7 +7994,7 @@ async function handleOrderPost(request, env) {
     tips: Number(tips || 0),
     tax: 0,
     discountAmount: 0,
-    paymentMethod: paymentMethod === 'cash' ? 'cash' : 'credit_card',
+    paymentMethod: paymentMethod === 'efectivo' ? 'cash' : 'credit_card',
   };
 
   try {
